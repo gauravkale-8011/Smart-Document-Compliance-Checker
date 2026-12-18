@@ -1,0 +1,39 @@
+# Virtual environment
+.venv/
+venv/
+env/
+
+# Python cache
+__pycache__/
+*.py[cod]
+
+# Environment variables and secrets
+.env
+.env.*
+!.env.example
+
+# Database
+*.db
+*.sqlite
+*.sqlite3
+
+# Generated indexes and processed data
+data/
+processed_data/
+vector_store/
+*.faiss
+*.pkl
+
+# Logs
+*.log
+
+# IDE
+.idea/
+.vscode/
+
+# Streamlit secrets
+.streamlit/secrets.toml
+
+# Operating system
+.DS_Store
+Thumbs.db

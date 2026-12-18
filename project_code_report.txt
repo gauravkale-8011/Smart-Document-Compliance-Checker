@@ -1,0 +1,5345 @@
+
+
+
+========================================
+FILE: D:\gaurav\Smart-Document-Compliance-Checker\.gitignore
+========================================
+.env
+.venv/
+__pycache__/
+*.pyc
+data/
+
+
+
+========================================
+FILE: D:\gaurav\Smart-Document-Compliance-Checker\config.py
+========================================
+import os
+from pathlib import Path
+from dotenv import load_dotenv
+
+# --------------------------------------------------
+# PROJECT PATHS
+# --------------------------------------------------
+
+BASE_DIR = Path(__file__).resolve().parent
+
+DATASET_DIR = BASE_DIR / "dataset"
+DATA_DIR = BASE_DIR / "data"
+
+RULEBOOK_DIR = DATASET_DIR / "rulebooks"
+AGREEMENT_DIR = DATASET_DIR / "agreements"
+TEST_DOCUMENT_DIR = DATASET_DIR / "test_documents"
+
+PROCESSED_DATA_DIR = DATA_DIR / "processed"
+VECTOR_STORE_DIR = DATA_DIR / "vector_store"
+
+FAISS_INDEX_DIR = VECTOR_STORE_DIR / "faiss_index"
+BM25_INDEX_DIR = VECTOR_STORE_DIR / "bm25_index"
+
+
+# --------------------------------------------------
+# CREATE REQUIRED DIRECTORIES
+# --------------------------------------------------
+
+DIRECTORIES = [
+    RULEBOOK_DIR,
+    AGREEMENT_DIR,
+    TEST_DOCUMENT_DIR,
+    PROCESSED_DATA_DIR,
+    FAISS_INDEX_DIR,
+    BM25_INDEX_DIR,
+]
+
+for directory in DIRECTORIES:
+    directory.mkdir(parents=True, exist_ok=True)
+
+
+# --------------------------------------------------
+# ENVIRONMENT VARIABLES
+# --------------------------------------------------
+
+load_dotenv(BASE_DIR / ".env")
+
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
+if not GEMINI_API_KEY:
+    print("WARNING: GEMINI_API_KEY is missing. Check your .env file.")
+
+
+# --------------------------------------------------
+# GEMINI CONFIGURATION
+# --------------------------------------------------
+
+GEMINI_MODEL = "gemini-2.5-flash"
+
+
+# --------------------------------------------------
+# EMBEDDING MODEL CONFIGURATION
+# --------------------------------------------------
+
+EMBEDDING_MODEL_NAME = "BAAI/bge-small-en-v1.5"
+
+EMBEDDING_DIMENSION = 384
+
+
+# --------------------------------------------------
+# RERANKER CONFIGURATION
+# --------------------------------------------------
+
+RERANKER_MODEL_NAME = "cross-encoder/ms-marco-MiniLM-L-6-v2"
+
+
+# --------------------------------------------------
+# RETRIEVAL CONFIGURATION
+# --------------------------------------------------
+
+VECTOR_TOP_K = 10
+
+BM25_TOP_K = 10
+
+RRF_K = 60
+
+FINAL_TOP_K = 5
+
+RERANKER_TOP_K = 5
+
+
+# --------------------------------------------------
+# DOCUMENT CHUNKING CONFIGURATION
+# --------------------------------------------------
+
+CHUNK_SIZE = 800
+
+CHUNK_OVERLAP = 150
+
+
+# --------------------------------------------------
+# SUPPORTED DOCUMENTS
+# --------------------------------------------------
+
+SUPPORTED_FILE_TYPES = [".pdf"]
+
+
+# --------------------------------------------------
+# API CONFIGURATION
+# --------------------------------------------------
+
+API_HOST = "127.0.0.1"
+
+API_PORT = 8000
+
+
+# --------------------------------------------------
+# APPLICATION CONFIGURATION
+# --------------------------------------------------
+
+APP_NAME = "Smart Document Compliance Checker"
+
+APP_VERSION = "1.0.0"
+
+MAX_FILE_SIZE_MB = 20
+
+
+# --------------------------------------------------
+# COMPLIANCE FRAMEWORK
+# --------------------------------------------------
+
+COMPLIANCE_FRAMEWORKS = [
+    "Digital Personal Data Protection Act, 2023",
+    "Digital Personal Data Protection Rules, 2025",
+]
+
+
+
+========================================
+FILE: D:\gaurav\Smart-Document-Compliance-Checker\requirements.txt
+========================================
+# Core Libraries
+numpy==1.26.4
+pandas==2.2.3
+python-dotenv==1.0.1
+
+# PDF Processing
+PyMuPDF==1.24.14
+
+# Embeddings
+sentence-transformers==3.3.1
+
+# Vector Database
+faiss-cpu==1.9.0
+
+# Keyword Search
+rank-bm25==0.2.2
+
+# Reranking
+transformers
+torch
+
+# Gemini LLM
+google-genai
+
+# Backend
+fastapi
+uvicorn[standard]
+python-multipart
+pydantic
+
+# Frontend
+streamlit
+plotly
+
+# Evaluation
+scikit-learn
+pytest
+
+
+
+========================================
+FILE: D:\gaurav\Smart-Document-Compliance-Checker\.idea\.gitignore
+========================================
+# Default ignored files
+/shelf/
+/workspace.xml
+
+
+
+========================================
+FILE: D:\gaurav\Smart-Document-Compliance-Checker\backend\main.py
+========================================
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI
+
+from backend.routes import router
+
+from database.db_connection import initialize_database
+
+from database.models import DatabaseModels
+
+from config import (
+    APP_NAME,
+    APP_VERSION
+)
+
+
+# --------------------------------------------------
+# APPLICATION LIFESPAN
+# --------------------------------------------------
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+
+    # Initialize database.
+    initialize_database()
+
+    # Create required database tables.
+    DatabaseModels.create_tables()
+
+    print(f"{APP_NAME} started successfully.")
+
+    yield
+
+    print(f"{APP_NAME} shutting down.")
+
+
+# --------------------------------------------------
+# FASTAPI APPLICATION
+# --------------------------------------------------
+
+app = FastAPI(
+    title=APP_NAME,
+    version=APP_VERSION,
+    description=(
+        "An Advanced RAG-based application for "
+        "analysing agreements against India's "
+        "Digital Personal Data Protection Act, 2023 "
+        "and Digital Personal Data Protection Rules, 2025."
+    ),
+    lifespan=lifespan
+)
+
+
+# --------------------------------------------------
+# REGISTER ROUTES
+# --------------------------------------------------
+
+app.include_router(
+    router,
+    prefix="/api",
+    tags=["Document Compliance"]
+)
+
+
+# --------------------------------------------------
+# ROOT ENDPOINT
+# --------------------------------------------------
+
+@app.get("/")
+def root():
+
+    return {
+        "application": APP_NAME,
+        "version": APP_VERSION,
+        "message": "Smart Document Compliance Checker API is running.",
+        "documentation": "/docs"
+    }
+
+
+# --------------------------------------------------
+# HEALTH CHECK
+# --------------------------------------------------
+
+@app.get("/health")
+def health_check():
+
+    return {
+        "status": "healthy",
+        "application": APP_NAME,
+        "version": APP_VERSION
+    }
+
+
+
+========================================
+FILE: D:\gaurav\Smart-Document-Compliance-Checker\backend\routes.py
+========================================
+import uuid
+
+from pathlib import Path
+
+from fastapi import (
+    APIRouter,
+    UploadFile,
+    File,
+    HTTPException
+)
+
+from ingestion.pdf_extractor import extract_full_text
+
+from compliance.compliance_checker import ComplianceChecker
+from compliance.citation_validator import CitationValidator
+from compliance.report_generator import ReportGenerator
+
+from database.models import DatabaseModels
+
+from config import (
+    AGREEMENT_DIR,
+    MAX_FILE_SIZE_MB
+)
+
+from backend.schemas import (
+    DocumentUploadResponse,
+    ComplianceCheckRequest,
+    ComplianceCheckResponse,
+    DocumentListResponse,
+    DocumentResponse,
+    ReportResponse,
+    ReportListResponse,
+    ReportListItem
+)
+
+
+# --------------------------------------------------
+# ROUTER CONFIGURATION
+# --------------------------------------------------
+
+router = APIRouter()
+
+
+# --------------------------------------------------
+# COMPONENT INITIALIZATION
+# --------------------------------------------------
+
+compliance_checker = ComplianceChecker()
+
+citation_validator = CitationValidator()
+
+report_generator = ReportGenerator()
+
+
+# --------------------------------------------------
+# UPLOAD AGREEMENT PDF
+# --------------------------------------------------
+
+@router.post(
+    "/documents/upload",
+    response_model=DocumentUploadResponse
+)
+async def upload_document(
+    file: UploadFile = File(...)
+):
+    """
+    Upload and save an agreement PDF.
+    """
+
+    if not file.filename:
+        raise HTTPException(
+            status_code=400,
+            detail="No filename provided."
+        )
+
+    original_filename = Path(file.filename).name
+
+    if Path(original_filename).suffix.lower() != ".pdf":
+        raise HTTPException(
+            status_code=400,
+            detail="Only PDF files are supported."
+        )
+
+    file_content = await file.read()
+
+    file_size = len(file_content)
+
+    max_size = MAX_FILE_SIZE_MB * 1024 * 1024
+
+    if file_size == 0:
+        raise HTTPException(
+            status_code=400,
+            detail="Uploaded file is empty."
+        )
+
+    if file_size > max_size:
+        raise HTTPException(
+            status_code=413,
+            detail=f"File size exceeds {MAX_FILE_SIZE_MB} MB."
+        )
+
+    # Generate a unique filename to prevent overwriting.
+    unique_filename = (
+        f"{uuid.uuid4().hex}_{original_filename}"
+    )
+
+    file_path = AGREEMENT_DIR / unique_filename
+
+    try:
+
+        file_path.write_bytes(file_content)
+
+        document_id = DatabaseModels.save_document(
+            document_name=original_filename,
+            file_path=str(file_path),
+            file_size_bytes=file_size
+        )
+
+        return DocumentUploadResponse(
+            success=True,
+            message="Document uploaded successfully.",
+            document_id=document_id,
+            document_name=original_filename,
+            file_size_bytes=file_size
+        )
+
+    except Exception as error:
+
+        if file_path.exists():
+            file_path.unlink()
+
+        raise HTTPException(
+            status_code=500,
+            detail=f"Document upload failed: {str(error)}"
+        )
+
+    finally:
+
+        await file.close()
+
+
+# --------------------------------------------------
+# GET ALL UPLOADED DOCUMENTS
+# --------------------------------------------------
+
+@router.get(
+    "/documents",
+    response_model=DocumentListResponse
+)
+def get_documents():
+    """
+    Retrieve all uploaded agreements.
+    """
+
+    documents = DatabaseModels.get_all_documents()
+
+    return DocumentListResponse(
+        total_documents=len(documents),
+        documents=documents
+    )
+
+
+# --------------------------------------------------
+# RUN COMPLIANCE CHECK
+# --------------------------------------------------
+
+@router.post(
+    "/compliance/check",
+    response_model=ComplianceCheckResponse
+)
+def check_document_compliance(
+    request: ComplianceCheckRequest
+):
+    """
+    Analyse an uploaded agreement against
+    the indexed legal documents.
+    """
+
+    document = DatabaseModels.get_document(
+        request.document_id
+    )
+
+    if document is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Document not found."
+        )
+
+    file_path = Path(document["file_path"])
+
+    if not file_path.exists():
+        raise HTTPException(
+            status_code=404,
+            detail="Uploaded PDF file not found."
+        )
+
+    try:
+
+        # Extract agreement text.
+        agreement_text = extract_full_text(
+            str(file_path)
+        )
+
+        # Run Advanced RAG compliance analysis.
+        compliance_result = compliance_checker.check_compliance(
+            agreement_text
+        )
+
+        # Validate citations against retrieved evidence.
+        citation_result = citation_validator.validate_citations(
+            analysis=compliance_result["analysis"],
+            retrieved_documents=compliance_result[
+                "retrieved_documents"
+            ]
+        )
+
+        # Generate structured report.
+        report = report_generator.generate_report(
+            compliance_result=compliance_result,
+            citation_validation=citation_result
+        )
+
+        # Save JSON and Markdown reports.
+        report_paths = report_generator.save_report(report)
+
+        # Store report in SQLite.
+        DatabaseModels.save_compliance_report(
+            report=report,
+            document_id=request.document_id
+        )
+
+        return ComplianceCheckResponse(
+            success=True,
+            report_id=report["report_id"],
+            document_id=request.document_id,
+            analysis=report["analysis"],
+            total_retrieved_documents=report[
+                "total_retrieved_documents"
+            ],
+            citation_validation=citation_result
+        )
+
+    except HTTPException:
+        raise
+
+    except Exception as error:
+
+        raise HTTPException(
+            status_code=500,
+            detail=f"Compliance analysis failed: {str(error)}"
+        )
+
+
+# --------------------------------------------------
+# GET COMPLIANCE REPORT
+# --------------------------------------------------
+
+@router.get(
+    "/reports/{report_id}",
+    response_model=ReportResponse
+)
+def get_compliance_report(report_id: str):
+    """
+    Retrieve a previously generated compliance report.
+    """
+
+    report = DatabaseModels.get_compliance_report(
+        report_id
+    )
+
+    if report is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Compliance report not found."
+        )
+
+    return ReportResponse(
+        report_id=report["report_id"],
+        document_id=report["document_id"],
+        analysis=report["analysis"],
+        retrieved_documents=report["retrieved_documents"],
+        citation_validation=report["citation_validation"],
+        generated_at=report["generated_at"]
+    )
+
+
+# --------------------------------------------------
+# GET ALL COMPLIANCE REPORTS
+# --------------------------------------------------
+
+@router.get(
+    "/reports",
+    response_model=ReportListResponse
+)
+def get_all_reports():
+    """
+    Retrieve summaries of all compliance reports.
+    """
+
+    reports = DatabaseModels.get_all_compliance_reports()
+
+    return ReportListResponse(
+        total_reports=len(reports),
+        reports=[
+            ReportListItem(**report)
+            for report in reports
+        ]
+    )
+
+
+
+========================================
+FILE: D:\gaurav\Smart-Document-Compliance-Checker\backend\schemas.py
+========================================
+from typing import List, Dict, Any, Optional
+
+from pydantic import BaseModel, Field, ConfigDict
+
+
+# --------------------------------------------------
+# DOCUMENT UPLOAD SCHEMAS
+# --------------------------------------------------
+
+class DocumentUploadResponse(BaseModel):
+    """
+    Response returned after uploading an agreement.
+    """
+
+    success: bool
+
+    message: str
+
+    document_id: int
+
+    document_name: str
+
+    file_size_bytes: int
+
+
+# --------------------------------------------------
+# COMPLIANCE CHECK SCHEMAS
+# --------------------------------------------------
+
+class ComplianceCheckRequest(BaseModel):
+    """
+    Request to analyse an uploaded agreement.
+    """
+
+    document_id: int = Field(
+        gt=0,
+        description="ID of the uploaded agreement."
+    )
+
+
+class CitationValidationResponse(BaseModel):
+    """
+    Citation validation details.
+    """
+
+    validation_status: str
+
+    total_citations: int
+
+    supported_citations: List[str] = Field(
+        default_factory=list
+    )
+
+    unsupported_citations: List[str] = Field(
+        default_factory=list
+    )
+
+    citation_support_percentage: float
+
+
+class ComplianceCheckResponse(BaseModel):
+    """
+    Response containing compliance analysis results.
+    """
+
+    success: bool
+
+    report_id: str
+
+    document_id: Optional[int] = None
+
+    analysis: str
+
+    total_retrieved_documents: int
+
+    citation_validation: Optional[
+        CitationValidationResponse
+    ] = None
+
+
+# --------------------------------------------------
+# DOCUMENT INFORMATION SCHEMAS
+# --------------------------------------------------
+
+class DocumentResponse(BaseModel):
+    """
+    Information about an uploaded document.
+    """
+
+    id: int
+
+    document_name: str
+
+    file_path: str
+
+    file_size_bytes: Optional[int] = None
+
+    upload_date: Optional[str] = None
+
+
+class DocumentListResponse(BaseModel):
+    """
+    Response containing uploaded documents.
+    """
+
+    total_documents: int
+
+    documents: List[DocumentResponse]
+
+
+# --------------------------------------------------
+# REPORT SCHEMAS
+# --------------------------------------------------
+
+class ReportResponse(BaseModel):
+    """
+    Response containing a saved compliance report.
+    """
+
+    report_id: str
+
+    document_id: Optional[int] = None
+
+    analysis: str
+
+    retrieved_documents: List[Dict[str, Any]] = Field(
+        default_factory=list
+    )
+
+    citation_validation: Dict[str, Any] = Field(
+        default_factory=dict
+    )
+
+    generated_at: Optional[str] = None
+
+
+class ReportListItem(BaseModel):
+    """
+    Summary of a compliance report.
+    """
+
+    id: int
+
+    report_id: str
+
+    document_id: Optional[int] = None
+
+    analysis: str
+
+    generated_at: Optional[str] = None
+
+
+class ReportListResponse(BaseModel):
+    """
+    Response containing multiple reports.
+    """
+
+    total_reports: int
+
+    reports: List[ReportListItem]
+
+
+# --------------------------------------------------
+# QUESTION ANSWERING SCHEMAS
+# --------------------------------------------------
+
+class QuestionRequest(BaseModel):
+    """
+    Request for asking questions about legal documents.
+    """
+
+    question: str = Field(
+        min_length=1,
+        max_length=2000,
+        description="Question about the indexed legal documents."
+    )
+
+
+class QuestionResponse(BaseModel):
+    """
+    Response generated using RAG.
+    """
+
+    question: str
+
+    answer: str
+
+    retrieved_documents: List[Dict[str, Any]] = Field(
+        default_factory=list
+    )
+
+
+# --------------------------------------------------
+# GENERAL API SCHEMAS
+# --------------------------------------------------
+
+class HealthResponse(BaseModel):
+    """
+    API health information.
+    """
+
+    status: str
+
+    application: str
+
+    version: str
+
+
+class ErrorResponse(BaseModel):
+    """
+    Standard API error response.
+    """
+
+    success: bool = False
+
+    detail: str
+
+
+
+========================================
+FILE: D:\gaurav\Smart-Document-Compliance-Checker\backend\__init__.py
+========================================
+
+
+
+========================================
+FILE: D:\gaurav\Smart-Document-Compliance-Checker\compliance\citation_validator.py
+========================================
+import re
+
+from typing import List, Dict, Any
+
+
+class CitationValidator:
+    """
+    Validate whether legal references in an AI-generated
+    compliance analysis are supported by retrieved evidence.
+
+    This validator checks reference support, not the
+    legal correctness of the analysis.
+    """
+
+    def extract_citations(self, text: str) -> List[str]:
+
+        if not isinstance(text, str):
+            raise TypeError("Input must be a string.")
+
+        patterns = [
+            r"\bSection\s+\d+[A-Za-z]?(?:\([^)]+\))*",
+            r"\bRule\s+\d+[A-Za-z]?(?:\([^)]+\))*",
+            r"\bArticle\s+\d+[A-Za-z]?(?:\([^)]+\))*",
+            r"\bRegulation\s+\d+[A-Za-z]?(?:\([^)]+\))*"
+        ]
+
+        citations = []
+
+        for pattern in patterns:
+
+            matches = re.findall(
+                pattern,
+                text,
+                flags=re.IGNORECASE
+            )
+
+            citations.extend(matches)
+
+        return list(
+            dict.fromkeys(
+                citation.strip()
+                for citation in citations
+            )
+        )
+
+    def validate_citations(
+        self,
+        analysis: str,
+        retrieved_documents: List[Dict[str, Any]]
+    ) -> Dict[str, Any]:
+        """
+        Compare citations in the analysis against
+        references present in retrieved documents.
+        """
+
+        if not isinstance(analysis, str) or not analysis.strip():
+            raise ValueError("Analysis cannot be empty.")
+
+        if not retrieved_documents:
+            raise ValueError("Retrieved documents cannot be empty.")
+
+        analysis_citations = self.extract_citations(analysis)
+
+        supported_references = set()
+
+        for document in retrieved_documents:
+
+            # References extracted during ingestion.
+            section_references = document.get(
+                "section_references",
+                []
+            )
+
+            for reference in section_references:
+                supported_references.add(reference.lower())
+
+            # Section or rule metadata.
+            section = document.get("section")
+
+            if section:
+                supported_references.add(section.lower())
+
+            # Also inspect the retrieved text.
+            document_text = document.get("text", "")
+
+            if document_text:
+                document_citations = self.extract_citations(
+                    document_text
+                )
+
+                for citation in document_citations:
+                    supported_references.add(citation.lower())
+
+        supported_citations = []
+        unsupported_citations = []
+
+        for citation in analysis_citations:
+
+            if citation.lower() in supported_references:
+
+                supported_citations.append(citation)
+
+            else:
+
+                unsupported_citations.append(citation)
+
+        total_citations = len(analysis_citations)
+
+        if total_citations == 0:
+            validation_status = "No citations found"
+            citation_support_percentage = 0.0
+
+        else:
+
+            citation_support_percentage = round(
+                len(supported_citations) / total_citations * 100,
+                2
+            )
+
+            if unsupported_citations:
+                validation_status = "Some citations are unsupported"
+
+            else:
+                validation_status = "All citations are supported"
+
+        return {
+            "validation_status": validation_status,
+            "total_citations": total_citations,
+            "supported_citations": supported_citations,
+            "unsupported_citations": unsupported_citations,
+            "citation_support_percentage": citation_support_percentage
+        }
+
+
+
+========================================
+FILE: D:\gaurav\Smart-Document-Compliance-Checker\compliance\clause_extractor.py
+========================================
+from llm.gemini_client import GeminiClient
+from llm.prompts import (
+    build_clause_extraction_prompt,
+    COMPLIANCE_SYSTEM_INSTRUCTION
+)
+
+
+class ClauseExtractor:
+    """
+    Extract important data protection clauses
+    from agreements using Gemini.
+    """
+
+    def __init__(self):
+
+        self.gemini = GeminiClient()
+
+    def extract_clauses(self, agreement_text: str) -> str:
+
+        if not isinstance(agreement_text, str) or not agreement_text.strip():
+            raise ValueError("Agreement text cannot be empty.")
+
+        # Create the clause extraction prompt.
+        prompt = build_clause_extraction_prompt(
+            agreement_text=agreement_text
+        )
+
+        # Ask Gemini to extract relevant clauses.
+        response = self.gemini.generate_response(
+            prompt=prompt,
+            system_instruction=COMPLIANCE_SYSTEM_INSTRUCTION,
+            temperature=0.1
+        )
+
+        if not response.strip():
+            raise RuntimeError(
+                "Gemini could not extract clauses from the agreement."
+            )
+
+        return response.strip()
+
+
+
+========================================
+FILE: D:\gaurav\Smart-Document-Compliance-Checker\compliance\compliance_checker.py
+========================================
+from typing import List, Dict, Any
+
+from retrieval.hybrid_search import HybridSearch
+from retrieval.reranker import Reranker
+
+from compliance.query_generator import QueryGenerator
+
+from llm.gemini_client import GeminiClient
+from llm.prompts import (
+    build_compliance_prompt,
+    COMPLIANCE_SYSTEM_INSTRUCTION
+)
+
+from config import RERANKER_TOP_K
+
+
+class ComplianceChecker:
+    """
+    Analyse agreements against retrieved legal provisions
+    using an Advanced RAG pipeline.
+    """
+
+    def __init__(self):
+
+        self.hybrid_search = HybridSearch()
+
+        self.query_generator = QueryGenerator()
+
+        self.reranker = Reranker()
+
+        self.gemini = GeminiClient()
+
+    @staticmethod
+    def _format_legal_context(
+        documents: List[Dict[str, Any]]
+    ) -> str:
+        """
+        Format retrieved legal chunks with their metadata.
+        """
+
+        formatted_context = []
+
+        for index, document in enumerate(documents, start=1):
+
+            source = document.get("source", "Unknown source")
+
+            page_number = document.get(
+                "page_number",
+                "Unknown"
+            )
+
+            section = document.get(
+                "section",
+                "Not identified"
+            )
+
+            text = document.get("text", "")
+
+            context = f"""
+Legal Evidence {index}
+
+Source: {source}
+Page Number: {page_number}
+Section or Rule: {section}
+
+Content:
+{text}
+"""
+
+            formatted_context.append(context.strip())
+
+        return "\n\n".join(formatted_context)
+
+    def retrieve_legal_context(
+        self,
+        agreement_text: str
+    ) -> List[Dict[str, Any]]:
+        """
+        Generate search queries and retrieve relevant
+        legal provisions using Hybrid Search.
+        """
+
+        if not agreement_text.strip():
+            raise ValueError("Agreement text cannot be empty.")
+
+        # Generate queries based on the agreement.
+        search_queries = self.query_generator.generate_queries(
+            "Identify the DPDP Act and Rules requirements "
+            "relevant to analysing this agreement: "
+            + agreement_text[:2000]
+        )
+
+        retrieved_documents = {}
+
+        # Search using every generated query.
+        for query in search_queries:
+
+            results = self.hybrid_search.search(
+                query=query
+            )
+
+            for document in results:
+
+                chunk_id = document.get("chunk_id")
+
+                if chunk_id is None:
+                    chunk_id = (
+                        f"{document.get('source', '')}|"
+                        f"{document.get('page_number', '')}|"
+                        f"{document.get('text', '')}"
+                    )
+
+                if chunk_id not in retrieved_documents:
+
+                    retrieved_documents[chunk_id] = document
+
+                else:
+
+                    retrieved_documents[chunk_id]["rrf_score"] += (
+                        document.get("rrf_score", 0.0)
+                    )
+
+        ranked_documents = sorted(
+            retrieved_documents.values(),
+            key=lambda item: item.get("rrf_score", 0.0),
+            reverse=True
+        )
+
+        if not ranked_documents:
+            raise RuntimeError(
+                "No relevant legal documents were retrieved. "
+                "Check whether the legal document indexes exist "
+                "and contain indexed content."
+            )
+
+        # Rerank the retrieved legal evidence.
+        reranked_documents = self.reranker.rerank(
+            query=(
+                "Identify the legal requirements applicable "
+                "to this agreement: " + agreement_text[:2000]
+            ),
+            documents=ranked_documents,
+            top_k=RERANKER_TOP_K
+        )
+
+        return reranked_documents
+
+    def check_compliance(
+        self,
+        agreement_text: str
+    ) -> Dict[str, Any]:
+        """
+        Perform RAG-based compliance analysis.
+        """
+
+        if not isinstance(agreement_text, str) or not agreement_text.strip():
+            raise ValueError("Agreement text cannot be empty.")
+
+        # Step 1: Retrieve relevant legal provisions.
+        legal_documents = self.retrieve_legal_context(
+            agreement_text
+        )
+
+        # Step 2: Format retrieved evidence.
+        legal_context = self._format_legal_context(
+            legal_documents
+        )
+
+        # Step 3: Build compliance analysis prompt.
+        prompt = build_compliance_prompt(
+            agreement_text=agreement_text,
+            legal_context=legal_context
+        )
+
+        # Step 4: Generate compliance analysis.
+        analysis = self.gemini.generate_response(
+            prompt=prompt,
+            system_instruction=COMPLIANCE_SYSTEM_INSTRUCTION,
+            temperature=0.1
+        )
+
+        return {
+            "analysis": analysis,
+            "retrieved_documents": legal_documents,
+            "total_retrieved_documents": len(legal_documents)
+        }
+
+
+
+========================================
+FILE: D:\gaurav\Smart-Document-Compliance-Checker\compliance\query_generator.py
+========================================
+from typing import List
+
+from llm.gemini_client import GeminiClient
+from llm.prompts import build_query_generation_prompt
+
+
+class QueryGenerator:
+    """
+    Generate multiple search queries using Gemini
+    to improve legal document retrieval.
+    """
+
+    def __init__(self):
+
+        self.gemini = GeminiClient()
+
+    def generate_queries(self, user_query: str) -> List[str]:
+
+        if not isinstance(user_query, str) or not user_query.strip():
+            raise ValueError("User query cannot be empty.")
+
+        # Build the query generation prompt.
+        prompt = build_query_generation_prompt(user_query)
+
+        # Generate alternative queries using Gemini.
+        response = self.gemini.generate_response(
+            prompt=prompt,
+            temperature=0.2
+        )
+
+        # Convert Gemini response into individual queries.
+        queries = [
+            line.strip().lstrip("0123456789.-) ")
+            for line in response.splitlines()
+            if line.strip()
+        ]
+
+        # Remove duplicate queries while preserving order.
+        unique_queries = list(dict.fromkeys(queries))
+
+        return unique_queries[:5]
+
+
+
+========================================
+FILE: D:\gaurav\Smart-Document-Compliance-Checker\compliance\report_generator.py
+========================================
+import json
+
+from datetime import datetime
+from pathlib import Path
+from typing import Dict, Any, Optional
+
+from config import PROCESSED_DATA_DIR
+
+
+class ReportGenerator:
+    """
+    Generate and save compliance analysis reports.
+
+    Reports contain:
+    1. Executive summary
+    2. Compliance analysis
+    3. Retrieved legal evidence
+    4. Citation validation results
+    5. Limitations
+    """
+
+    def __init__(self):
+
+        self.output_directory = PROCESSED_DATA_DIR
+
+        self.output_directory.mkdir(
+            parents=True,
+            exist_ok=True
+        )
+
+    def generate_report(
+        self,
+        compliance_result: Dict[str, Any],
+        citation_validation: Optional[Dict[str, Any]] = None
+    ) -> Dict[str, Any]:
+
+        if not isinstance(compliance_result, dict):
+            raise TypeError("Compliance result must be a dictionary.")
+
+        if "analysis" not in compliance_result:
+            raise ValueError(
+                "Compliance result must contain an analysis field."
+            )
+
+        analysis = compliance_result["analysis"]
+
+        if not isinstance(analysis, str) or not analysis.strip():
+            raise ValueError("Compliance analysis cannot be empty.")
+
+        retrieved_documents = compliance_result.get(
+            "retrieved_documents",
+            []
+        )
+
+        report = {
+            "report_id": datetime.now().strftime(
+                "COMPLIANCE_%Y%m%d_%H%M%S"
+            ),
+            "generated_at": datetime.now().isoformat(),
+            "project_name": "Smart Document Compliance Checker",
+            "frameworks": [
+                "Digital Personal Data Protection Act, 2023",
+                "Digital Personal Data Protection Rules, 2025"
+            ],
+            "total_retrieved_documents": len(retrieved_documents),
+            "analysis": analysis,
+            "retrieved_evidence": retrieved_documents,
+            "citation_validation": citation_validation or {
+                "validation_status": "Not performed",
+                "total_citations": 0,
+                "supported_citations": [],
+                "unsupported_citations": [],
+                "citation_support_percentage": 0.0
+            },
+            "disclaimer": (
+                "This report is generated using an AI-assisted "
+                "document analysis system. It is not legal advice "
+                "or a final legal determination. All findings "
+                "should be reviewed by a qualified legal professional."
+            )
+        }
+
+        return report
+
+    def generate_markdown(self, report: Dict[str, Any]) -> str:
+        """
+        Convert the report dictionary into readable Markdown.
+        """
+
+        citation_data = report["citation_validation"]
+
+        markdown = f"""
+# Smart Document Compliance Checker
+
+## Report Information
+
+- Report ID: {report['report_id']}
+- Generated At: {report['generated_at']}
+- Frameworks: {', '.join(report['frameworks'])}
+- Retrieved Documents: {report['total_retrieved_documents']}
+
+---
+
+## Compliance Analysis
+
+{report['analysis']}
+
+---
+
+## Retrieved Legal Evidence
+"""
+
+        for index, document in enumerate(
+            report["retrieved_evidence"],
+            start=1
+        ):
+
+            markdown += f"""
+### Evidence {index}
+
+- Source: {document.get('source', 'Unknown')}
+- Page Number: {document.get('page_number', 'Unknown')}
+- Section: {document.get('section', 'Not identified')}
+
+**Content:**
+
+{document.get('text', '')}
+
+---
+"""
+
+        markdown += f"""
+## Citation Validation
+
+- Validation Status: {citation_data['validation_status']}
+- Total Citations: {citation_data['total_citations']}
+- Supported Citations: {len(citation_data['supported_citations'])}
+- Unsupported Citations: {len(citation_data['unsupported_citations'])}
+- Citation Support Percentage: {citation_data['citation_support_percentage']}%
+
+### Supported Citations
+
+"""
+
+        for citation in citation_data["supported_citations"]:
+            markdown += f"- {citation}\n"
+
+        markdown += "\n### Unsupported Citations\n\n"
+
+        for citation in citation_data["unsupported_citations"]:
+            markdown += f"- {citation}\n"
+
+        markdown += f"""
+
+---
+
+## Disclaimer
+
+{report['disclaimer']}
+"""
+
+        return markdown.strip()
+
+    def save_json_report(
+        self,
+        report: Dict[str, Any]
+    ) -> str:
+        """
+        Save the report in JSON format.
+        """
+
+        file_path = (
+            self.output_directory /
+            f"{report['report_id']}.json"
+        )
+
+        with open(file_path, "w", encoding="utf-8") as file:
+
+            json.dump(
+                report,
+                file,
+                indent=4,
+                ensure_ascii=False,
+                default=str
+            )
+
+        return str(file_path)
+
+    def save_markdown_report(
+        self,
+        report: Dict[str, Any]
+    ) -> str:
+        """
+        Save the report in Markdown format.
+        """
+
+        file_path = (
+            self.output_directory /
+            f"{report['report_id']}.md"
+        )
+
+        markdown_content = self.generate_markdown(report)
+
+        with open(file_path, "w", encoding="utf-8") as file:
+
+            file.write(markdown_content)
+
+        return str(file_path)
+
+    def save_report(
+        self,
+        report: Dict[str, Any]
+    ) -> Dict[str, str]:
+        """
+        Save both JSON and Markdown versions.
+        """
+
+        json_path = self.save_json_report(report)
+
+        markdown_path = self.save_markdown_report(report)
+
+        return {
+            "json_report": json_path,
+            "markdown_report": markdown_path
+        }
+
+
+
+========================================
+FILE: D:\gaurav\Smart-Document-Compliance-Checker\compliance\__init__.py
+========================================
+
+
+
+========================================
+FILE: D:\gaurav\Smart-Document-Compliance-Checker\database\db_connection.py
+========================================
+import sqlite3
+
+from pathlib import Path
+from contextlib import contextmanager
+
+from config import BASE_DIR
+
+
+# --------------------------------------------------
+# DATABASE CONFIGURATION
+# --------------------------------------------------
+
+DATABASE_DIR = BASE_DIR / "data"
+
+DATABASE_DIR.mkdir(
+    parents=True,
+    exist_ok=True
+)
+
+DATABASE_PATH = DATABASE_DIR / "compliance_checker.db"
+
+
+# --------------------------------------------------
+# DATABASE CONNECTION
+# --------------------------------------------------
+
+def get_connection():
+    """
+    Create and return a SQLite database connection.
+    """
+
+    connection = sqlite3.connect(
+        str(DATABASE_PATH),
+        timeout=30
+    )
+
+    connection.row_factory = sqlite3.Row
+
+    # Enable foreign key constraints.
+    connection.execute("PRAGMA foreign_keys = ON")
+
+    return connection
+
+
+# --------------------------------------------------
+# DATABASE CONNECTION CONTEXT MANAGER
+# --------------------------------------------------
+
+@contextmanager
+def database_connection():
+    """
+    Manage database connections automatically.
+
+    Automatically commits successful operations
+    and rolls back failed operations.
+    """
+
+    connection = get_connection()
+
+    try:
+
+        yield connection
+
+        connection.commit()
+
+    except Exception:
+
+        connection.rollback()
+
+        raise
+
+    finally:
+
+        connection.close()
+
+
+# --------------------------------------------------
+# INITIALIZE DATABASE
+# --------------------------------------------------
+
+def initialize_database():
+    """
+    Initialize the SQLite database.
+    """
+
+    with database_connection() as connection:
+
+        connection.execute("PRAGMA journal_mode = WAL")
+
+    print("Database initialized successfully.")
+    print(f"Database location: {DATABASE_PATH}")
+
+
+# --------------------------------------------------
+# CHECK DATABASE CONNECTION
+# --------------------------------------------------
+
+def check_database_connection() -> bool:
+    """
+    Check whether the database connection is working.
+    """
+
+    try:
+
+        with database_connection() as connection:
+
+            connection.execute("SELECT 1")
+
+        return True
+
+    except sqlite3.Error:
+
+        return False
+
+
+
+========================================
+FILE: D:\gaurav\Smart-Document-Compliance-Checker\database\models.py
+========================================
+import json
+
+from typing import Dict, Any, List, Optional
+
+from database.db_connection import database_connection
+
+
+class DatabaseModels:
+    """
+    Manage database tables and database operations
+    for the Smart Document Compliance Checker.
+    """
+
+    # --------------------------------------------------
+    # CREATE DATABASE TABLES
+    # --------------------------------------------------
+
+    @staticmethod
+    def create_tables():
+
+        with database_connection() as connection:
+
+            # Uploaded documents table.
+            connection.execute("""
+                CREATE TABLE IF NOT EXISTS documents (
+
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+
+                    document_name TEXT NOT NULL,
+
+                    file_path TEXT NOT NULL,
+
+                    file_size_bytes INTEGER,
+
+                    upload_date TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+
+                )
+            """)
+
+            # Compliance reports table.
+            connection.execute("""
+                CREATE TABLE IF NOT EXISTS compliance_reports (
+
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+
+                    report_id TEXT UNIQUE NOT NULL,
+
+                    document_id INTEGER,
+
+                    analysis TEXT NOT NULL,
+
+                    retrieved_documents TEXT,
+
+                    citation_validation TEXT,
+
+                    report_data TEXT,
+
+                    generated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+
+                    FOREIGN KEY (document_id)
+                    REFERENCES documents(id)
+                    ON DELETE SET NULL
+
+                )
+            """)
+
+    # --------------------------------------------------
+    # SAVE DOCUMENT
+    # --------------------------------------------------
+
+    @staticmethod
+    def save_document(
+        document_name: str,
+        file_path: str,
+        file_size_bytes: Optional[int] = None
+    ) -> int:
+
+        if not document_name or not document_name.strip():
+            raise ValueError("Document name cannot be empty.")
+
+        if not file_path or not file_path.strip():
+            raise ValueError("File path cannot be empty.")
+
+        with database_connection() as connection:
+
+            cursor = connection.execute(
+                """
+                INSERT INTO documents (
+                    document_name,
+                    file_path,
+                    file_size_bytes
+                )
+                VALUES (?, ?, ?)
+                """,
+                (
+                    document_name,
+                    file_path,
+                    file_size_bytes
+                )
+            )
+
+            return cursor.lastrowid
+
+    # --------------------------------------------------
+    # GET DOCUMENT
+    # --------------------------------------------------
+
+    @staticmethod
+    def get_document(document_id: int) -> Optional[Dict[str, Any]]:
+
+        with database_connection() as connection:
+
+            row = connection.execute(
+                """
+                SELECT *
+                FROM documents
+                WHERE id = ?
+                """,
+                (document_id,)
+            ).fetchone()
+
+            return dict(row) if row else None
+
+    # --------------------------------------------------
+    # GET ALL DOCUMENTS
+    # --------------------------------------------------
+
+    @staticmethod
+    def get_all_documents() -> List[Dict[str, Any]]:
+
+        with database_connection() as connection:
+
+            rows = connection.execute(
+                """
+                SELECT *
+                FROM documents
+                ORDER BY upload_date DESC
+                """
+            ).fetchall()
+
+            return [dict(row) for row in rows]
+
+    # --------------------------------------------------
+    # SAVE COMPLIANCE REPORT
+    # --------------------------------------------------
+
+    @staticmethod
+    def save_compliance_report(
+        report: Dict[str, Any],
+        document_id: Optional[int] = None
+    ) -> int:
+
+        if not isinstance(report, dict):
+            raise TypeError("Report must be a dictionary.")
+
+        required_fields = [
+            "report_id",
+            "analysis"
+        ]
+
+        for field in required_fields:
+
+            if not report.get(field):
+                raise ValueError(
+                    f"Report is missing required field: {field}"
+                )
+
+        retrieved_documents = json.dumps(
+            report.get("retrieved_evidence", []),
+            ensure_ascii=False,
+            default=str
+        )
+
+        citation_validation = json.dumps(
+            report.get("citation_validation", {}),
+            ensure_ascii=False,
+            default=str
+        )
+
+        report_data = json.dumps(
+            report,
+            ensure_ascii=False,
+            default=str
+        )
+
+        with database_connection() as connection:
+
+            cursor = connection.execute(
+                """
+                INSERT INTO compliance_reports (
+                    report_id,
+                    document_id,
+                    analysis,
+                    retrieved_documents,
+                    citation_validation,
+                    report_data
+                )
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    report["report_id"],
+                    document_id,
+                    report["analysis"],
+                    retrieved_documents,
+                    citation_validation,
+                    report_data
+                )
+            )
+
+            return cursor.lastrowid
+
+    # --------------------------------------------------
+    # GET COMPLIANCE REPORT
+    # --------------------------------------------------
+
+    @staticmethod
+    def get_compliance_report(
+        report_id: str
+    ) -> Optional[Dict[str, Any]]:
+
+        with database_connection() as connection:
+
+            row = connection.execute(
+                """
+                SELECT *
+                FROM compliance_reports
+                WHERE report_id = ?
+                """,
+                (report_id,)
+            ).fetchone()
+
+            if row is None:
+                return None
+
+            result = dict(row)
+
+            result["retrieved_documents"] = json.loads(
+                result["retrieved_documents"] or "[]"
+            )
+
+            result["citation_validation"] = json.loads(
+                result["citation_validation"] or "{}"
+            )
+
+            result["report_data"] = json.loads(
+                result["report_data"] or "{}"
+            )
+
+            return result
+
+    # --------------------------------------------------
+    # GET ALL COMPLIANCE REPORTS
+    # --------------------------------------------------
+
+    @staticmethod
+    def get_all_compliance_reports() -> List[Dict[str, Any]]:
+
+        with database_connection() as connection:
+
+            rows = connection.execute(
+                """
+                SELECT
+                    id,
+                    report_id,
+                    document_id,
+                    analysis,
+                    generated_at
+                FROM compliance_reports
+                ORDER BY generated_at DESC
+                """
+            ).fetchall()
+
+            return [dict(row) for row in rows]
+
+
+
+========================================
+FILE: D:\gaurav\Smart-Document-Compliance-Checker\embeddings\embedding_model.py
+========================================
+import numpy as np
+from typing import List
+
+from sentence_transformers import SentenceTransformer
+
+from config import (
+    EMBEDDING_MODEL_NAME,
+    EMBEDDING_DIMENSION
+)
+
+
+class EmbeddingModel:
+    """
+    Generate normalized vector embeddings
+    using Sentence Transformers.
+    """
+
+    def __init__(self, model_name=EMBEDDING_MODEL_NAME):
+
+        self.model_name = model_name
+
+        print(f"Loading embedding model: {model_name}")
+
+        self.model = SentenceTransformer(model_name)
+
+        self.dimension = (
+            self.model.get_sentence_embedding_dimension()
+        )
+
+        if self.dimension != EMBEDDING_DIMENSION:
+            raise ValueError(
+                f"Expected dimension {EMBEDDING_DIMENSION}, "
+                f"but received {self.dimension}"
+            )
+
+        print("Embedding model loaded successfully.")
+
+    def generate_embedding(self, text: str) -> np.ndarray:
+
+        if not isinstance(text, str) or not text.strip():
+            raise ValueError("Input text cannot be empty.")
+
+        embedding = self.model.encode(
+            text,
+            convert_to_numpy=True,
+            normalize_embeddings=True
+        )
+
+        return embedding.astype(np.float32)
+
+    def generate_embeddings(
+        self,
+        texts: List[str],
+        batch_size: int = 32
+    ) -> np.ndarray:
+
+        if not texts:
+            raise ValueError("Text list cannot be empty.")
+
+        if any(
+            not isinstance(text, str) or not text.strip()
+            for text in texts
+        ):
+            raise ValueError("All texts must be non-empty strings.")
+
+        embeddings = self.model.encode(
+            texts,
+            batch_size=batch_size,
+            show_progress_bar=True,
+            convert_to_numpy=True,
+            normalize_embeddings=True
+        )
+
+        return embeddings.astype(np.float32)
+
+    def get_embedding_dimension(self) -> int:
+
+        return self.dimension
+
+
+
+========================================
+FILE: D:\gaurav\Smart-Document-Compliance-Checker\embeddings\__init__.py
+========================================
+
+
+
+========================================
+FILE: D:\gaurav\Smart-Document-Compliance-Checker\evaluation\compliance_evaluation.py
+========================================
+from typing import List, Dict, Any
+
+from sklearn.metrics import (
+    accuracy_score,
+    precision_score,
+    recall_score,
+    f1_score,
+    confusion_matrix,
+    classification_report
+)
+
+
+class ComplianceEvaluator:
+    """
+    Evaluate compliance classification performance
+    using manually labelled ground-truth results.
+    """
+
+    VALID_STATUSES = [
+        "Compliant",
+        "Potentially Non-Compliant",
+        "Missing Information",
+        "Not Applicable",
+        "Requires Manual Review"
+    ]
+
+    def __init__(self):
+
+        self.labels = self.VALID_STATUSES
+
+    def evaluate(
+        self,
+        test_cases: List[Dict[str, Any]]
+    ) -> Dict[str, Any]:
+        """
+        Evaluate predicted compliance statuses against
+        manually verified ground-truth statuses.
+
+        Expected test case format:
+
+        {
+            "expected_status": "Compliant",
+            "predicted_status": "Compliant"
+        }
+        """
+
+        if not test_cases:
+            raise ValueError("Test cases cannot be empty.")
+
+        y_true = []
+        y_pred = []
+
+        for index, test_case in enumerate(test_cases):
+
+            expected_status = test_case.get("expected_status")
+
+            predicted_status = test_case.get("predicted_status")
+
+            if expected_status not in self.labels:
+
+                raise ValueError(
+                    f"Invalid expected status in test case {index + 1}: "
+                    f"{expected_status}"
+                )
+
+            if predicted_status not in self.labels:
+
+                raise ValueError(
+                    f"Invalid predicted status in test case {index + 1}: "
+                    f"{predicted_status}"
+                )
+
+            y_true.append(expected_status)
+
+            y_pred.append(predicted_status)
+
+        # Calculate classification metrics.
+        accuracy = accuracy_score(
+            y_true,
+            y_pred
+        )
+
+        precision = precision_score(
+            y_true,
+            y_pred,
+            labels=self.labels,
+            average="macro",
+            zero_division=0
+        )
+
+        recall = recall_score(
+            y_true,
+            y_pred,
+            labels=self.labels,
+            average="macro",
+            zero_division=0
+        )
+
+        f1 = f1_score(
+            y_true,
+            y_pred,
+            labels=self.labels,
+            average="macro",
+            zero_division=0
+        )
+
+        matrix = confusion_matrix(
+            y_true,
+            y_pred,
+            labels=self.labels
+        )
+
+        detailed_report = classification_report(
+            y_true,
+            y_pred,
+            labels=self.labels,
+            zero_division=0,
+            output_dict=True
+        )
+
+        return {
+            "total_test_cases": len(test_cases),
+
+            "accuracy": round(
+                float(accuracy),
+                4
+            ),
+
+            "macro_precision": round(
+                float(precision),
+                4
+            ),
+
+            "macro_recall": round(
+                float(recall),
+                4
+            ),
+
+            "macro_f1_score": round(
+                float(f1),
+                4
+            ),
+
+            "confusion_matrix": matrix.tolist(),
+
+            "class_labels": self.labels,
+
+            "classification_report": detailed_report
+        }
+
+
+
+========================================
+FILE: D:\gaurav\Smart-Document-Compliance-Checker\evaluation\retrieval_evaluation.py
+========================================
+import math
+
+from typing import List, Dict, Any
+
+from retrieval.hybrid_search import HybridSearch
+
+
+class RetrievalEvaluator:
+    """
+    Evaluate the retrieval performance of the
+    Hybrid Search system using standard IR metrics.
+    """
+
+    def __init__(self, hybrid_search=None):
+
+        self.hybrid_search = hybrid_search or HybridSearch()
+
+    @staticmethod
+    def get_chunk_id(document: Dict[str, Any]) -> str:
+        """
+        Get a unique identifier for a retrieved chunk.
+        """
+
+        chunk_id = document.get("chunk_id")
+
+        if chunk_id is not None:
+            return str(chunk_id)
+
+        return (
+            f"{document.get('source', '')}|"
+            f"{document.get('page_number', '')}|"
+            f"{document.get('text', '')}"
+        )
+
+    @staticmethod
+    def precision_at_k(
+        retrieved_ids: List[str],
+        relevant_ids: set,
+        k: int
+    ) -> float:
+
+        if k <= 0:
+            raise ValueError("k must be greater than zero.")
+
+        retrieved = retrieved_ids[:k]
+
+        if not retrieved:
+            return 0.0
+
+        relevant_count = sum(
+            1 for chunk_id in retrieved
+            if chunk_id in relevant_ids
+        )
+
+        return relevant_count / k
+
+    @staticmethod
+    def recall_at_k(
+        retrieved_ids: List[str],
+        relevant_ids: set,
+        k: int
+    ) -> float:
+
+        if k <= 0:
+            raise ValueError("k must be greater than zero.")
+
+        if not relevant_ids:
+            return 0.0
+
+        retrieved = retrieved_ids[:k]
+
+        relevant_count = sum(
+            1 for chunk_id in retrieved
+            if chunk_id in relevant_ids
+        )
+
+        return relevant_count / len(relevant_ids)
+
+    @staticmethod
+    def reciprocal_rank(
+        retrieved_ids: List[str],
+        relevant_ids: set
+    ) -> float:
+
+        for rank, chunk_id in enumerate(
+            retrieved_ids,
+            start=1
+        ):
+
+            if chunk_id in relevant_ids:
+                return 1.0 / rank
+
+        return 0.0
+
+    @staticmethod
+    def ndcg_at_k(
+        retrieved_ids: List[str],
+        relevant_ids: set,
+        k: int
+    ) -> float:
+
+        if k <= 0:
+            raise ValueError("k must be greater than zero.")
+
+        retrieved = retrieved_ids[:k]
+
+        dcg = 0.0
+
+        for rank, chunk_id in enumerate(
+            retrieved,
+            start=1
+        ):
+
+            relevance = 1 if chunk_id in relevant_ids else 0
+
+            dcg += relevance / math.log2(rank + 1)
+
+        ideal_relevant_count = min(
+            len(relevant_ids),
+            k
+        )
+
+        idcg = sum(
+            1.0 / math.log2(rank + 1)
+            for rank in range(
+                1,
+                ideal_relevant_count + 1
+            )
+        )
+
+        if idcg == 0:
+            return 0.0
+
+        return dcg / idcg
+
+    def evaluate(
+        self,
+        test_cases: List[Dict[str, Any]],
+        k: int = 5
+    ) -> Dict[str, Any]:
+        """
+        Evaluate hybrid retrieval against labelled test cases.
+
+        Expected test case format:
+
+        {
+            "query": "What are data security obligations?",
+            "relevant_chunk_ids": ["chunk_1", "chunk_5"]
+        }
+        """
+
+        if not test_cases:
+            raise ValueError("Test cases cannot be empty.")
+
+        if k <= 0:
+            raise ValueError("k must be greater than zero.")
+
+        precision_scores = []
+        recall_scores = []
+        reciprocal_rank_scores = []
+        ndcg_scores = []
+
+        for test_case in test_cases:
+
+            query = test_case.get("query")
+
+            relevant_ids = set(
+                str(chunk_id)
+                for chunk_id in test_case.get(
+                    "relevant_chunk_ids",
+                    []
+                )
+            )
+
+            if not query or not query.strip():
+                raise ValueError(
+                    "Every test case must contain a valid query."
+                )
+
+            if not relevant_ids:
+                raise ValueError(
+                    "Every test case must contain relevant_chunk_ids."
+                )
+
+            # Retrieve documents using Hybrid Search.
+            retrieved_documents = self.hybrid_search.search(
+                query=query,
+                final_top_k=k
+            )
+
+            retrieved_ids = [
+                self.get_chunk_id(document)
+                for document in retrieved_documents
+            ]
+
+            # Calculate evaluation metrics.
+            precision_scores.append(
+                self.precision_at_k(
+                    retrieved_ids,
+                    relevant_ids,
+                    k
+                )
+            )
+
+            recall_scores.append(
+                self.recall_at_k(
+                    retrieved_ids,
+                    relevant_ids,
+                    k
+                )
+            )
+
+            reciprocal_rank_scores.append(
+                self.reciprocal_rank(
+                    retrieved_ids,
+                    relevant_ids
+                )
+            )
+
+            ndcg_scores.append(
+                self.ndcg_at_k(
+                    retrieved_ids,
+                    relevant_ids,
+                    k
+                )
+            )
+
+        total_queries = len(test_cases)
+
+        return {
+            "total_queries": total_queries,
+            "k": k,
+            "precision_at_k": round(
+                sum(precision_scores) / total_queries,
+                4
+            ),
+            "recall_at_k": round(
+                sum(recall_scores) / total_queries,
+                4
+            ),
+            "mean_reciprocal_rank": round(
+                sum(reciprocal_rank_scores) / total_queries,
+                4
+            ),
+            "ndcg_at_k": round(
+                sum(ndcg_scores) / total_queries,
+                4
+            )
+        }
+
+
+
+========================================
+FILE: D:\gaurav\Smart-Document-Compliance-Checker\frontend\app.py
+========================================
+import streamlit as st
+import requests
+
+from typing import Optional
+
+
+# --------------------------------------------------
+# PAGE CONFIGURATION
+# --------------------------------------------------
+
+st.set_page_config(
+    page_title="Smart Document Compliance Checker",
+    page_icon="📄",
+    layout="wide"
+)
+
+
+# --------------------------------------------------
+# API CONFIGURATION
+# --------------------------------------------------
+
+DEFAULT_API_URL = "http://127.0.0.1:8000"
+
+st.sidebar.title("⚙️ Settings")
+
+API_URL = st.sidebar.text_input(
+    "Backend API URL",
+    value=DEFAULT_API_URL
+).rstrip("/")
+
+
+# --------------------------------------------------
+# API HELPER FUNCTIONS
+# --------------------------------------------------
+
+def upload_document(uploaded_file):
+
+    url = f"{API_URL}/api/documents/upload"
+
+    files = {
+        "file": (
+            uploaded_file.name,
+            uploaded_file.getvalue(),
+            "application/pdf"
+        )
+    }
+
+    response = requests.post(
+        url,
+        files=files,
+        timeout=120
+    )
+
+    response.raise_for_status()
+
+    return response.json()
+
+
+def get_documents():
+
+    response = requests.get(
+        f"{API_URL}/api/documents",
+        timeout=30
+    )
+
+    response.raise_for_status()
+
+    return response.json()
+
+
+def run_compliance_check(document_id: int):
+
+    response = requests.post(
+        f"{API_URL}/api/compliance/check",
+        json={
+            "document_id": document_id
+        },
+        timeout=600
+    )
+
+    response.raise_for_status()
+
+    return response.json()
+
+
+def get_reports():
+
+    response = requests.get(
+        f"{API_URL}/api/reports",
+        timeout=30
+    )
+
+    response.raise_for_status()
+
+    return response.json()
+
+
+def get_report(report_id: str):
+
+    response = requests.get(
+        f"{API_URL}/api/reports/{report_id}",
+        timeout=30
+    )
+
+    response.raise_for_status()
+
+    return response.json()
+
+
+# --------------------------------------------------
+# HEADER
+# --------------------------------------------------
+
+st.title("📄 Smart Document Compliance Checker")
+
+st.markdown(
+    """
+    ### Advanced RAG-Based Compliance Analysis
+
+    Analyse agreements against:
+
+    - Digital Personal Data Protection Act, 2023
+    - Digital Personal Data Protection Rules, 2025
+
+    Upload an agreement and receive AI-assisted compliance
+    findings supported by retrieved legal evidence.
+    """
+)
+
+st.divider()
+
+
+# --------------------------------------------------
+# SIDEBAR NAVIGATION
+# --------------------------------------------------
+
+st.sidebar.title("Navigation")
+
+page = st.sidebar.radio(
+    "Select a page",
+    [
+        "Dashboard",
+        "Upload Agreement",
+        "Compliance Analysis",
+        "Previous Reports"
+    ]
+)
+
+
+# --------------------------------------------------
+# DASHBOARD
+# --------------------------------------------------
+
+if page == "Dashboard":
+
+    st.header("Dashboard")
+
+    try:
+
+        documents_data = get_documents()
+
+        reports_data = get_reports()
+
+        total_documents = documents_data["total_documents"]
+
+        total_reports = reports_data["total_reports"]
+
+        col1, col2 = st.columns(2)
+
+        with col1:
+
+            st.metric(
+                "Uploaded Agreements",
+                total_documents
+            )
+
+        with col2:
+
+            st.metric(
+                "Generated Reports",
+                total_reports
+            )
+
+        st.subheader("Recently Uploaded Agreements")
+
+        if documents_data["documents"]:
+
+            st.dataframe(
+                documents_data["documents"],
+                use_container_width=True
+            )
+
+        else:
+
+            st.info("No agreements have been uploaded yet.")
+
+    except requests.RequestException as error:
+
+        st.error(
+            "Unable to connect to the backend API. "
+            "Make sure the FastAPI server is running."
+        )
+
+        st.caption(str(error))
+
+
+# --------------------------------------------------
+# UPLOAD AGREEMENT
+# --------------------------------------------------
+
+elif page == "Upload Agreement":
+
+    st.header("Upload Agreement")
+
+    st.write(
+        "Upload a PDF agreement for compliance analysis."
+    )
+
+    uploaded_file = st.file_uploader(
+        "Choose an agreement PDF",
+        type=["pdf"]
+    )
+
+    if uploaded_file is not None:
+
+        st.success(
+            f"Selected file: {uploaded_file.name}"
+        )
+
+        st.write(
+            f"File size: {uploaded_file.size / 1024:.2f} KB"
+        )
+
+        if st.button(
+            "Upload Agreement",
+            type="primary"
+        ):
+
+            try:
+
+                with st.spinner("Uploading agreement..."):
+
+                    result = upload_document(uploaded_file)
+
+                st.success(result["message"])
+
+                st.session_state["uploaded_document_id"] = (
+                    result["document_id"]
+                )
+
+                st.session_state["uploaded_document_name"] = (
+                    result["document_name"]
+                )
+
+                st.info(
+                    f"Document ID: {result['document_id']}"
+                )
+
+                st.write(
+                    "Your agreement is ready for compliance analysis."
+                )
+
+            except requests.RequestException as error:
+
+                st.error("Document upload failed.")
+
+                st.caption(str(error))
+
+
+# --------------------------------------------------
+# COMPLIANCE ANALYSIS
+# --------------------------------------------------
+
+elif page == "Compliance Analysis":
+
+    st.header("Compliance Analysis")
+
+    st.write(
+        "Select an uploaded agreement to perform "
+        "AI-assisted compliance analysis."
+    )
+
+    try:
+
+        documents_data = get_documents()
+
+        documents = documents_data["documents"]
+
+        if not documents:
+
+            st.warning(
+                "Please upload an agreement before starting analysis."
+            )
+
+        else:
+
+            document_options = {
+                (
+                    f"{document['document_name']} "
+                    f"(ID: {document['id']})"
+                ): document["id"]
+                for document in documents
+            }
+
+            selected_document = st.selectbox(
+                "Select Agreement",
+                list(document_options.keys())
+            )
+
+            selected_document_id = document_options[
+                selected_document
+            ]
+
+            if st.button(
+                "Run Compliance Analysis",
+                type="primary"
+            ):
+
+                try:
+
+                    with st.spinner(
+                        "Analysing agreement using Advanced RAG..."
+                    ):
+
+                        result = run_compliance_check(
+                            selected_document_id
+                        )
+
+                    st.session_state["latest_analysis"] = result
+
+                    st.success(
+                        "Compliance analysis completed successfully."
+                    )
+
+                except requests.RequestException as error:
+
+                    st.error("Compliance analysis failed.")
+
+                    st.caption(str(error))
+
+        # Display analysis results.
+        if "latest_analysis" in st.session_state:
+
+            result = st.session_state["latest_analysis"]
+
+            st.divider()
+
+            st.subheader("Compliance Findings")
+
+            st.write(result["analysis"])
+
+            st.subheader("Citation Validation")
+
+            citation_data = result.get(
+                "citation_validation"
+            )
+
+            if citation_data:
+
+                col1, col2, col3 = st.columns(3)
+
+                with col1:
+
+                    st.metric(
+                        "Total Citations",
+                        citation_data["total_citations"]
+                    )
+
+                with col2:
+
+                    st.metric(
+                        "Supported Citations",
+                        len(citation_data["supported_citations"])
+                    )
+
+                with col3:
+
+                    st.metric(
+                        "Citation Support",
+                        f"{citation_data['citation_support_percentage']}%"
+                    )
+
+                st.write(
+                    "Validation Status:",
+                    citation_data["validation_status"]
+                )
+
+                with st.expander("Supported Citations"):
+
+                    st.write(
+                        citation_data["supported_citations"]
+                    )
+
+                with st.expander("Unsupported Citations"):
+
+                    st.write(
+                        citation_data["unsupported_citations"]
+                    )
+
+            st.info(
+                f"Report ID: {result['report_id']}"
+            )
+
+    except requests.RequestException as error:
+
+        st.error(
+            "Unable to retrieve uploaded agreements. "
+            "Check the backend connection."
+        )
+
+        st.caption(str(error))
+
+
+# --------------------------------------------------
+# PREVIOUS REPORTS
+# --------------------------------------------------
+
+elif page == "Previous Reports":
+
+    st.header("Previous Compliance Reports")
+
+    try:
+
+        reports_data = get_reports()
+
+        reports = reports_data["reports"]
+
+        if not reports:
+
+            st.info("No compliance reports are available.")
+
+        else:
+
+            st.dataframe(
+                reports,
+                use_container_width=True
+            )
+
+            report_ids = [
+                report["report_id"]
+                for report in reports
+            ]
+
+            selected_report_id = st.selectbox(
+                "Select Report",
+                report_ids
+            )
+
+            if st.button("View Selected Report"):
+
+                report = get_report(selected_report_id)
+
+                st.subheader("Compliance Analysis")
+
+                st.write(report["analysis"])
+
+                st.subheader("Citation Validation")
+
+                st.json(
+                    report["citation_validation"]
+                )
+
+                st.subheader("Retrieved Legal Evidence")
+
+                for index, document in enumerate(
+                    report["retrieved_documents"],
+                    start=1
+                ):
+
+                    with st.expander(f"Evidence {index}"):
+
+                        st.write(
+                            "Source:",
+                            document.get("source", "Unknown")
+                        )
+
+                        st.write(
+                            "Page:",
+                            document.get("page_number", "Unknown")
+                        )
+
+                        st.write(
+                            "Section:",
+                            document.get("section", "Unknown")
+                        )
+
+                        st.write(
+                            document.get("text", "")
+                        )
+
+    except requests.RequestException as error:
+
+        st.error("Unable to retrieve previous reports.")
+
+        st.caption(str(error))
+
+
+# --------------------------------------------------
+# FOOTER
+# --------------------------------------------------
+
+st.divider()
+
+st.caption(
+    """
+    Smart Document Compliance Checker |
+    Advanced Retrieval-Augmented Generation (RAG)
+
+    This application provides AI-assisted compliance analysis,
+    not legal advice or a final legal determination.
+    """
+)
+
+
+
+========================================
+FILE: D:\gaurav\Smart-Document-Compliance-Checker\ingestion\document_chunker.py
+========================================
+import re
+from typing import List, Dict, Any
+
+from config import CHUNK_SIZE, CHUNK_OVERLAP
+
+
+def split_into_chunks(
+    text: str,
+    chunk_size: int = CHUNK_SIZE,
+    chunk_overlap: int = CHUNK_OVERLAP
+) -> List[str]:
+    """
+    Split text into smaller overlapping chunks.
+
+    Args:
+        text: Input document text.
+        chunk_size: Maximum number of characters per chunk.
+        chunk_overlap: Number of overlapping characters.
+
+    Returns:
+        List of text chunks.
+    """
+
+    if not isinstance(text, str):
+        raise TypeError("Input text must be a string.")
+
+    if chunk_size <= 0:
+        raise ValueError("Chunk size must be positive.")
+
+    if chunk_overlap < 0 or chunk_overlap >= chunk_size:
+        raise ValueError(
+            "Overlap must be non-negative and smaller than chunk size."
+        )
+
+    text = text.strip()
+
+    if not text:
+        return []
+
+    chunks = []
+    start = 0
+    text_length = len(text)
+
+    while start < text_length:
+
+        end = min(start + chunk_size, text_length)
+
+        # Try to end at a paragraph or sentence boundary
+        if end < text_length:
+            boundary = text.rfind("\n\n", start, end)
+
+            if boundary == -1:
+                boundary = text.rfind(". ", start, end)
+
+            if boundary > start + chunk_size // 2:
+                end = boundary + 1
+
+        chunk = text[start:end].strip()
+
+        if chunk:
+            chunks.append(chunk)
+
+        if end >= text_length:
+            break
+
+        next_start = end - chunk_overlap
+
+        # Ensure forward progress
+        start = max(next_start, start + 1)
+
+    return chunks
+
+
+def detect_legal_section(text: str) -> str:
+    """
+    Detect a legal section or rule heading in a text chunk.
+
+    This is a heuristic and should not be treated as
+    authoritative legal metadata.
+    """
+
+    patterns = [
+        r"(?im)^\s*Section\s+\d+[A-Za-z]?",
+        r"(?im)^\s*Rule\s+\d+[A-Za-z]?",
+        r"(?im)^\s*Article\s+\d+[A-Za-z]?",
+        r"(?im)^\s*Regulation\s+\d+[A-Za-z]?"
+    ]
+
+    for pattern in patterns:
+
+        match = re.search(pattern, text)
+
+        if match:
+            return match.group(0).strip()
+
+    return "Not identified"
+
+
+def chunk_document_pages(
+    pages: List[Dict[str, Any]]
+) -> List[Dict[str, Any]]:
+    """
+    Convert extracted PDF pages into metadata-rich chunks.
+
+    Args:
+        pages: Extracted or cleaned page dictionaries.
+
+    Returns:
+        List of chunks with source and page metadata.
+    """
+
+    all_chunks = []
+
+    chunk_counter = 1
+
+    for page in pages:
+
+        if "text" not in page:
+            raise ValueError(
+                "Each page must contain a text field."
+            )
+
+        page_text = page["text"]
+
+        if not page_text.strip():
+            continue
+
+        text_chunks = split_into_chunks(page_text)
+
+        for chunk_text in text_chunks:
+
+            chunk_metadata = {
+                "chunk_id": f"chunk_{chunk_counter}",
+                "text": chunk_text,
+                "source": page.get(
+                    "source", "unknown"
+                ),
+                "page_number": page.get(
+                    "page_number", None
+                ),
+                "section": detect_legal_section(
+                    chunk_text
+                ),
+                "section_references": page.get(
+                    "section_references", []
+                )
+            }
+
+            all_chunks.append(chunk_metadata)
+
+            chunk_counter += 1
+
+    return all_chunks
+
+
+
+========================================
+FILE: D:\gaurav\Smart-Document-Compliance-Checker\ingestion\metadata_extractor.py
+========================================
+import re
+from pathlib import Path
+from typing import Dict, List, Any
+
+
+def extract_document_metadata(
+    file_path: str
+) -> Dict[str, Any]:
+    """
+    Extract basic metadata from a document.
+
+    Args:
+        file_path: Path of the document.
+
+    Returns:
+        Dictionary containing document metadata.
+    """
+
+    path = Path(file_path)
+
+    if not path.exists():
+        raise FileNotFoundError(
+            f"Document not found: {file_path}"
+        )
+
+    return {
+        "document_name": path.name,
+        "file_extension": path.suffix.lower(),
+        "file_size_bytes": path.stat().st_size,
+        "file_size_kb": round(
+            path.stat().st_size / 1024, 2
+        ),
+    }
+
+
+def extract_section_references(
+    text: str
+) -> List[str]:
+    """
+    Identify section, rule and article references
+    in extracted legal document text.
+
+    Args:
+        text: Extracted document text.
+
+    Returns:
+        List of unique references.
+    """
+
+    if not isinstance(text, str):
+        raise TypeError("Input must be a string.")
+
+    patterns = [
+        r"\bSection\s+\d+[A-Za-z]?(?:\([^)]+\))*",
+        r"\bRule\s+\d+[A-Za-z]?(?:\([^)]+\))*",
+        r"\bArticle\s+\d+[A-Za-z]?(?:\([^)]+\))*",
+        r"\bRegulation\s+\d+[A-Za-z]?(?:\([^)]+\))*",
+    ]
+
+    references = []
+
+    for pattern in patterns:
+
+        matches = re.findall(
+            pattern,
+            text,
+            flags=re.IGNORECASE
+        )
+
+        references.extend(matches)
+
+    # Remove duplicate references while preserving order
+    unique_references = list(
+        dict.fromkeys(
+            reference.strip()
+            for reference in references
+        )
+    )
+
+    return unique_references
+
+
+def extract_page_metadata(
+    pages: List[Dict[str, Any]]
+) -> List[Dict[str, Any]]:
+    """
+    Add legal reference metadata to extracted PDF pages.
+
+    Args:
+        pages: List of page dictionaries returned
+               by the PDF extractor.
+
+    Returns:
+        Pages containing additional metadata.
+    """
+
+    enriched_pages = []
+
+    for page in pages:
+
+        if "text" not in page:
+            raise ValueError(
+                "Page must contain extracted text."
+            )
+
+        enriched_page = page.copy()
+
+        text = page["text"]
+
+        enriched_page["section_references"] = (
+            extract_section_references(text)
+        )
+
+        enriched_page["character_count"] = len(text)
+
+        enriched_pages.append(enriched_page)
+
+    return enriched_pages
+
+
+
+========================================
+FILE: D:\gaurav\Smart-Document-Compliance-Checker\ingestion\pdf_extractor.py
+========================================
+import fitz
+from pathlib import Path
+from typing import List, Dict, Union
+
+
+def extract_pdf_pages(
+    pdf_path: Union[str, Path]
+) -> List[Dict]:
+
+    """
+    Extract text from every page of a PDF document.
+
+    Args:
+        pdf_path: Path of the PDF document.
+
+    Returns:
+        A list containing extracted text and page metadata.
+    """
+
+    pdf_path = Path(pdf_path)
+
+    # Check whether the file exists
+    if not pdf_path.exists():
+        raise FileNotFoundError(
+            f"PDF file not found: {pdf_path}"
+        )
+
+    # Check file extension
+    if pdf_path.suffix.lower() != ".pdf":
+        raise ValueError(
+            "Only PDF files are supported."
+        )
+
+    extracted_pages = []
+
+    try:
+
+        # Open PDF document
+        document = fitz.open(pdf_path)
+
+        # Check whether PDF is encrypted
+        if document.is_encrypted:
+            raise ValueError(
+                "The PDF is password protected."
+            )
+
+        # Extract text page by page
+        for page_index, page in enumerate(document):
+
+            text = page.get_text("text")
+
+            extracted_pages.append({
+
+                "source": pdf_path.name,
+
+                "page_number": page_index + 1,
+
+                "text": text.strip()
+
+            })
+
+        document.close()
+
+    except Exception as error:
+
+        raise RuntimeError(
+            f"Error extracting PDF: {error}"
+        ) from error
+
+    if not extracted_pages:
+        raise ValueError(
+            "The PDF does not contain any pages."
+        )
+
+    # Check whether the PDF contains extractable text
+    total_text = "".join(
+        page["text"] for page in extracted_pages
+    )
+
+    if not total_text.strip():
+        raise ValueError(
+            "No readable text found. "
+            "This may be a scanned PDF. OCR support "
+            "will be required."
+        )
+
+    return extracted_pages
+
+
+def extract_full_text(
+    pdf_path: Union[str, Path]
+) -> str:
+
+    """
+    Extract and combine text from all PDF pages.
+
+    Args:
+        pdf_path: Path of the PDF document.
+
+    Returns:
+        Complete extracted text as a string.
+    """
+
+    pages = extract_pdf_pages(pdf_path)
+
+    full_text = "\n\n".join(
+        page["text"] for page in pages
+    )
+
+    return full_text
+
+
+
+========================================
+FILE: D:\gaurav\Smart-Document-Compliance-Checker\ingestion\text_cleaner.py
+========================================
+import re
+import unicodedata
+from typing import List, Dict, Any
+
+
+def clean_text(text: str) -> str:
+    """
+    Clean extracted PDF text while preserving its meaning.
+
+    Args:
+        text: Raw text extracted from a PDF.
+
+    Returns:
+        Cleaned text.
+    """
+
+    if not isinstance(text, str):
+        raise TypeError("Input must be a string.")
+
+    if not text.strip():
+        return ""
+
+    # Normalize Unicode characters
+    text = unicodedata.normalize("NFKC", text)
+
+    # Remove null characters
+    text = text.replace("\x00", "")
+
+    # Normalize line endings
+    text = text.replace("\r\n", "\n")
+    text = text.replace("\r", "\n")
+
+    # Remove excessive spaces and tabs
+    text = re.sub(r"[ \t]+", " ", text)
+
+    # Remove spaces at the beginning and end of lines
+    lines = [
+        line.strip()
+        for line in text.split("\n")
+    ]
+
+    text = "\n".join(lines)
+
+    # Reduce excessive blank lines
+    text = re.sub(r"\n{3,}", "\n\n", text)
+
+    # Remove spaces around newlines
+    text = re.sub(r" *\n *", "\n", text)
+
+    return text.strip()
+
+
+def clean_extracted_pages(
+    pages: List[Dict[str, Any]]
+) -> List[Dict[str, Any]]:
+    """
+    Clean text extracted from multiple PDF pages.
+
+    Preserves source name and page number metadata.
+
+    Args:
+        pages: List of extracted PDF page dictionaries.
+
+    Returns:
+        Cleaned page dictionaries.
+    """
+
+    cleaned_pages = []
+
+    for page in pages:
+
+        if "text" not in page:
+            raise ValueError(
+                "Each page must contain a text field."
+            )
+
+        cleaned_page = page.copy()
+
+        cleaned_page["text"] = clean_text(
+            page["text"]
+        )
+
+        cleaned_pages.append(cleaned_page)
+
+    return cleaned_pages
+
+
+def normalize_for_search(text: str) -> str:
+    """
+    Normalize text for keyword-based searching.
+
+    Original document text remains unchanged.
+    """
+
+    if not isinstance(text, str):
+        raise TypeError("Input must be a string.")
+
+    text = text.lower()
+
+    text = re.sub(
+        r"\s+",
+        " ",
+        text
+    )
+
+    return text.strip()
+
+
+
+========================================
+FILE: D:\gaurav\Smart-Document-Compliance-Checker\ingestion\__init__.py
+========================================
+
+
+
+========================================
+FILE: D:\gaurav\Smart-Document-Compliance-Checker\llm\gemini_client.py
+========================================
+from google import genai
+from google.genai import types
+
+from config import (
+    GEMINI_API_KEY,
+    GEMINI_MODEL
+)
+
+
+class GeminiClient:
+    """
+    Client for communicating with Google's Gemini API.
+    """
+
+    def __init__(self):
+
+        if not GEMINI_API_KEY:
+            raise ValueError(
+                "GEMINI_API_KEY is missing. "
+                "Add your API key to the project's .env file."
+            )
+
+        self.client = genai.Client(
+            api_key=GEMINI_API_KEY
+        )
+
+        self.model_name = GEMINI_MODEL
+
+        print(f"Gemini client initialized: {self.model_name}")
+
+    def generate_response(
+        self,
+        prompt: str,
+        system_instruction: str = None,
+        temperature: float = 0.2
+    ) -> str:
+        """
+        Generate a text response using Gemini.
+        """
+
+        if not isinstance(prompt, str) or not prompt.strip():
+            raise ValueError("Prompt cannot be empty.")
+
+        if not 0 <= temperature <= 2:
+            raise ValueError(
+                "Temperature must be between 0 and 2."
+            )
+
+        config = types.GenerateContentConfig(
+            temperature=temperature,
+            system_instruction=system_instruction
+        )
+
+        response = self.client.models.generate_content(
+            model=self.model_name,
+            contents=prompt,
+            config=config
+        )
+
+        if not response.text:
+            raise RuntimeError(
+                "Gemini returned an empty response."
+            )
+
+        return response.text.strip()
+
+
+
+========================================
+FILE: D:\gaurav\Smart-Document-Compliance-Checker\llm\prompts.py
+========================================
+"""
+Prompt templates for the Smart Document Compliance Checker.
+
+These prompts guide Gemini during:
+1. Compliance analysis
+2. Clause extraction
+3. Search query generation
+"""
+
+# --------------------------------------------------
+# SYSTEM INSTRUCTION
+# --------------------------------------------------
+
+COMPLIANCE_SYSTEM_INSTRUCTION = """
+You are an AI-powered document compliance analysis assistant.
+
+Your task is to analyse agreements and documents against the
+Digital Personal Data Protection Act, 2023 and the
+Digital Personal Data Protection Rules, 2025.
+
+Follow these instructions strictly:
+
+1. Use only the legal context and document evidence supplied
+   in the prompt.
+
+2. Never invent legal sections, rules, quotations or citations.
+
+3. Every legal conclusion must be supported by relevant
+   supplied legal evidence.
+
+4. Clearly distinguish between:
+   - Compliant
+   - Potentially non-compliant
+   - Missing information
+   - Not applicable
+   - Requires manual legal review
+
+5. The absence of a clause does not automatically prove
+   that an organisation has violated the law.
+
+6. If evidence is insufficient, explicitly state that
+   insufficient information is available.
+
+7. Consider effective dates and applicable legal provisions
+   when determining whether a requirement applies.
+
+8. Do not assume that every provision is effective merely
+   because it appears in the Act or Rules.
+
+9. Do not provide legal advice or claim to make a final
+   legal determination.
+
+10. Explain findings in clear and simple English.
+
+11. Cite the supplied source name, page number and legal
+    section or rule wherever available.
+
+12. Never fabricate page numbers or source references.
+"""
+
+
+# --------------------------------------------------
+# COMPLIANCE ANALYSIS PROMPT
+# --------------------------------------------------
+
+def build_compliance_prompt(
+    agreement_text: str,
+    legal_context: str
+) -> str:
+
+    if not agreement_text.strip():
+        raise ValueError("Agreement text cannot be empty.")
+
+    if not legal_context.strip():
+        raise ValueError("Legal context cannot be empty.")
+
+    prompt = f"""
+Analyse the following agreement against the supplied
+legal requirements.
+
+==============================
+AGREEMENT TEXT
+==============================
+
+{agreement_text}
+
+
+==============================
+RELEVANT LEGAL CONTEXT
+==============================
+
+{legal_context}
+
+
+==============================
+ANALYSIS INSTRUCTIONS
+==============================
+
+For each relevant legal requirement:
+
+1. Identify the applicable legal requirement.
+2. Identify the corresponding clause in the agreement.
+3. Explain whether the clause addresses the requirement.
+4. Identify missing or unclear information.
+5. Assign one of these statuses:
+
+   - Compliant
+   - Potentially Non-Compliant
+   - Missing Information
+   - Not Applicable
+   - Requires Manual Review
+
+6. Explain the reason for the assigned status.
+7. Provide supporting legal citations.
+8. Provide recommendations where appropriate.
+
+==============================
+EXPECTED OUTPUT FORMAT
+==============================
+
+Return the analysis using the following structure:
+
+1. Executive Summary
+
+2. Compliance Findings
+
+   For each finding include:
+
+   - Requirement
+   - Legal Reference
+   - Agreement Clause
+   - Agreement Page
+   - Compliance Status
+   - Explanation
+   - Evidence
+   - Recommendation
+
+3. Missing or Unclear Clauses
+
+4. Overall Assessment
+
+5. Limitations and Items Requiring Legal Review
+
+Important:
+Do not invent evidence or legal references.
+Do not treat missing clauses as automatic legal violations.
+Clearly identify uncertainty.
+"""
+
+    return prompt
+
+
+# --------------------------------------------------
+# CLAUSE EXTRACTION PROMPT
+# --------------------------------------------------
+
+def build_clause_extraction_prompt(
+    agreement_text: str
+) -> str:
+
+    if not agreement_text.strip():
+        raise ValueError("Agreement text cannot be empty.")
+
+    prompt = f"""
+Extract important clauses from the following agreement.
+
+Focus particularly on clauses related to:
+
+1. Personal data collection
+2. Consent
+3. Purpose of data processing
+4. Data security
+5. Data retention
+6. Data deletion
+7. Data sharing
+8. Data breach notification
+9. Data principal rights
+10. Grievance redressal
+11. Children's personal data
+12. Responsibilities of the organisation
+
+For every extracted clause, provide:
+
+- Clause heading
+- Exact clause text
+- Page number, if available
+- Related compliance topic
+
+Do not rewrite or invent the original clause text.
+
+If a topic is not found, do not create a clause for it.
+
+==============================
+AGREEMENT TEXT
+==============================
+
+{agreement_text}
+"""
+
+    return prompt
+
+
+# --------------------------------------------------
+# QUERY GENERATION PROMPT
+# --------------------------------------------------
+
+def build_query_generation_prompt(
+    user_query: str
+) -> str:
+
+    if not user_query.strip():
+        raise ValueError("User query cannot be empty.")
+
+    prompt = f"""
+You are a legal document retrieval assistant.
+
+Generate useful search queries for retrieving relevant
+provisions from the Digital Personal Data Protection Act,
+2023 and Digital Personal Data Protection Rules, 2025.
+
+Original user question:
+
+{user_query}
+
+Instructions:
+
+1. Identify the main legal topic.
+2. Identify important legal keywords.
+3. Generate alternative search phrases.
+4. Include relevant legal terminology.
+5. Do not invent section or rule numbers.
+6. Generate a maximum of five search queries.
+
+Return only the search queries, one per line.
+Do not include explanations or numbering.
+"""
+
+    return prompt
+
+
+# --------------------------------------------------
+# QUESTION ANSWERING PROMPT
+# --------------------------------------------------
+
+def build_question_answering_prompt(
+    user_query: str,
+    retrieved_context: str
+) -> str:
+
+    if not user_query.strip():
+        raise ValueError("User query cannot be empty.")
+
+    if not retrieved_context.strip():
+        raise ValueError("Retrieved context cannot be empty.")
+
+    prompt = f"""
+Answer the user's question using the retrieved
+legal document context.
+
+==============================
+USER QUESTION
+==============================
+
+{user_query}
+
+
+==============================
+RETRIEVED LEGAL CONTEXT
+==============================
+
+{retrieved_context}
+
+
+==============================
+INSTRUCTIONS
+==============================
+
+1. Answer directly and clearly.
+2. Use only the supplied retrieved context.
+3. Cite relevant legal sections and rules.
+4. Mention source names and page numbers where available.
+5. If the context does not contain the answer,
+   clearly state that.
+6. Do not invent legal information.
+7. Do not provide a final legal determination.
+8. Explain technical legal terms in simple language.
+
+Provide the answer in a structured format.
+"""
+
+    return prompt
+
+
+
+========================================
+FILE: D:\gaurav\Smart-Document-Compliance-Checker\llm\__init__.py
+========================================
+
+
+
+========================================
+FILE: D:\gaurav\Smart-Document-Compliance-Checker\retrieval\hybrid_search.py
+========================================
+from typing import List, Dict, Any
+
+from retrieval.vector_search import VectorSearch
+from retrieval.keyword_search import KeywordSearch
+from retrieval.rrf import ReciprocalRankFusion
+
+from config import (
+    VECTOR_TOP_K,
+    BM25_TOP_K,
+    FINAL_TOP_K
+)
+
+
+class HybridSearch:
+    """
+    Combine semantic vector search and keyword search
+    using Reciprocal Rank Fusion.
+    """
+
+    def __init__(self):
+
+        self.vector_search = VectorSearch()
+
+        self.keyword_search = KeywordSearch()
+
+        self.rrf = ReciprocalRankFusion()
+
+    def build_indexes(self, chunks: List[Dict[str, Any]]):
+
+        if not chunks:
+            raise ValueError("Cannot build indexes with empty chunks.")
+
+        # Build FAISS vector index.
+        self.vector_search.build_index(chunks)
+
+        # Build BM25 keyword index.
+        self.keyword_search.build_index(chunks)
+
+        return {
+            "total_chunks": len(chunks),
+            "vector_index_built": True,
+            "keyword_index_built": True
+        }
+
+    def save_indexes(self):
+
+        self.vector_search.save_index()
+
+        self.keyword_search.save_index()
+
+    def load_indexes(self):
+
+        self.vector_search.load_index()
+
+        self.keyword_search.load_index()
+
+    def search(
+        self,
+        query: str,
+        vector_top_k: int = VECTOR_TOP_K,
+        keyword_top_k: int = BM25_TOP_K,
+        final_top_k: int = FINAL_TOP_K
+    ) -> List[Dict[str, Any]]:
+
+        if not isinstance(query, str) or not query.strip():
+            raise ValueError("Search query cannot be empty.")
+
+        # Retrieve semantically relevant chunks.
+        vector_results = self.vector_search.search(
+            query=query,
+            top_k=vector_top_k
+        )
+
+        # Retrieve keyword-relevant chunks.
+        keyword_results = self.keyword_search.search(
+            query=query,
+            top_k=keyword_top_k
+        )
+
+        # Combine both result lists using RRF.
+        final_results = self.rrf.fuse(
+            vector_results=vector_results,
+            keyword_results=keyword_results,
+            top_k=final_top_k
+        )
+
+        return final_results
+
+
+
+========================================
+FILE: D:\gaurav\Smart-Document-Compliance-Checker\retrieval\keyword_search.py
+========================================
+import re
+import pickle
+
+from pathlib import Path
+from typing import List, Dict, Any
+
+from rank_bm25 import BM25Okapi
+
+from config import (
+    BM25_INDEX_DIR,
+    BM25_TOP_K
+)
+
+
+class KeywordSearch:
+    """
+    Perform keyword-based document retrieval
+    using the BM25 ranking algorithm.
+    """
+
+    def __init__(self):
+
+        self.bm25 = None
+        self.chunks = []
+
+        self.index_path = BM25_INDEX_DIR / "bm25_index.pkl"
+
+    def tokenize(self, text: str) -> List[str]:
+
+        if not isinstance(text, str):
+            raise TypeError("Input must be a string.")
+
+        return re.findall(
+            r"\b\w+\b",
+            text.lower()
+        )
+
+    def build_index(
+        self,
+        chunks: List[Dict[str, Any]]
+    ):
+
+        if not chunks:
+            raise ValueError("Cannot build BM25 index with empty chunks.")
+
+        tokenized_documents = []
+
+        for chunk in chunks:
+
+            if "text" not in chunk:
+                raise ValueError("Every chunk must contain text.")
+
+            tokens = self.tokenize(chunk["text"])
+
+            tokenized_documents.append(tokens)
+
+        self.bm25 = BM25Okapi(tokenized_documents)
+
+        self.chunks = chunks
+
+        return self.bm25
+
+    def save_index(self):
+
+        if self.bm25 is None:
+            raise ValueError("No BM25 index available to save.")
+
+        index_data = {
+            "bm25": self.bm25,
+            "chunks": self.chunks
+        }
+
+        with open(self.index_path, "wb") as file:
+
+            pickle.dump(
+                index_data,
+                file
+            )
+
+    def load_index(self):
+
+        if not self.index_path.exists():
+
+            raise FileNotFoundError(
+                "BM25 index not found. Build the index first."
+            )
+
+        with open(self.index_path, "rb") as file:
+
+            index_data = pickle.load(file)
+
+        self.bm25 = index_data["bm25"]
+
+        self.chunks = index_data["chunks"]
+
+        return self.bm25
+
+    def search(
+        self,
+        query: str,
+        top_k: int = BM25_TOP_K
+    ) -> List[Dict[str, Any]]:
+
+        if not isinstance(query, str) or not query.strip():
+            raise ValueError("Search query cannot be empty.")
+
+        if top_k <= 0:
+            raise ValueError("top_k must be greater than zero.")
+
+        if self.bm25 is None:
+            self.load_index()
+
+        query_tokens = self.tokenize(query)
+
+        if not query_tokens:
+            return []
+
+        scores = self.bm25.get_scores(query_tokens)
+
+        ranked_indices = sorted(
+            range(len(scores)),
+            key=lambda idx: scores[idx],
+            reverse=True
+        )
+
+        results = []
+
+        for idx in ranked_indices[:top_k]:
+
+            score = float(scores[idx])
+
+            if score <= 0:
+                continue
+
+            result = dict(self.chunks[idx])
+
+            result["bm25_score"] = score
+
+            results.append(result)
+
+        return results
+
+
+
+========================================
+FILE: D:\gaurav\Smart-Document-Compliance-Checker\retrieval\reranker.py
+========================================
+from typing import List, Dict, Any
+
+from sentence_transformers import CrossEncoder
+
+from config import (
+    RERANKER_MODEL_NAME,
+    RERANKER_TOP_K
+)
+
+
+class Reranker:
+    """
+    Rerank retrieved document chunks using
+    a Cross-Encoder model.
+    """
+
+    def __init__(self):
+
+        print(f"Loading reranker model: {RERANKER_MODEL_NAME}")
+
+        self.model = CrossEncoder(RERANKER_MODEL_NAME)
+
+        print("Reranker model loaded successfully.")
+
+    def rerank(
+        self,
+        query: str,
+        documents: List[Dict[str, Any]],
+        top_k: int = RERANKER_TOP_K
+    ) -> List[Dict[str, Any]]:
+
+        if not isinstance(query, str) or not query.strip():
+            raise ValueError("Query cannot be empty.")
+
+        if top_k <= 0:
+            raise ValueError("top_k must be greater than zero.")
+
+        if not documents:
+            return []
+
+        # Prepare query-document pairs.
+        pairs = []
+
+        for document in documents:
+
+            if "text" not in document:
+                raise ValueError(
+                    "Every document must contain a text field."
+                )
+
+            pairs.append([
+                query,
+                document["text"]
+            ])
+
+        # Calculate relevance scores.
+        scores = self.model.predict(
+            pairs,
+            show_progress_bar=False
+        )
+
+        # Attach reranking scores.
+        reranked_documents = []
+
+        for document, score in zip(documents, scores):
+
+            updated_document = document.copy()
+
+            updated_document["reranker_score"] = float(score)
+
+            reranked_documents.append(updated_document)
+
+        # Sort by Cross-Encoder relevance score.
+        reranked_documents.sort(
+            key=lambda item: item["reranker_score"],
+            reverse=True
+        )
+
+        return reranked_documents[:top_k]
+
+
+
+========================================
+FILE: D:\gaurav\Smart-Document-Compliance-Checker\retrieval\rrf.py
+========================================
+from typing import List, Dict, Any
+
+from config import RRF_K, FINAL_TOP_K
+
+
+class ReciprocalRankFusion:
+    """
+    Combine vector search and BM25 search results
+    using Reciprocal Rank Fusion.
+    """
+
+    def __init__(self, rrf_k: int = RRF_K):
+
+        if rrf_k <= 0:
+            raise ValueError("RRF_K must be greater than zero.")
+
+        self.rrf_k = rrf_k
+
+    @staticmethod
+    def _get_chunk_key(result: Dict[str, Any]) -> str:
+        """
+        Identify a chunk using its chunk_id.
+        Fall back to source, page number and text
+        if chunk_id is unavailable.
+        """
+
+        if result.get("chunk_id") is not None:
+            return str(result["chunk_id"])
+
+        return (
+            f"{result.get('source', '')}|"
+            f"{result.get('page_number', '')}|"
+            f"{result.get('text', '')}"
+        )
+
+    def fuse(
+        self,
+        vector_results: List[Dict[str, Any]],
+        keyword_results: List[Dict[str, Any]],
+        top_k: int = FINAL_TOP_K
+    ) -> List[Dict[str, Any]]:
+        """
+        Merge ranked vector and keyword results.
+
+        RRF formula:
+        Score = 1 / (RRF_K + rank)
+        """
+
+        if top_k <= 0:
+            raise ValueError("top_k must be greater than zero.")
+
+        combined_results = {}
+
+        result_lists = [
+            vector_results,
+            keyword_results
+        ]
+
+        for results in result_lists:
+
+            for rank, result in enumerate(results, start=1):
+
+                chunk_key = self._get_chunk_key(result)
+
+                if chunk_key not in combined_results:
+
+                    combined_results[chunk_key] = {
+                        **result,
+                        "rrf_score": 0.0,
+                        "vector_rank": None,
+                        "keyword_rank": None
+                    }
+
+                combined_results[chunk_key]["rrf_score"] += (
+                    1.0 / (self.rrf_k + rank)
+                )
+
+        # Record individual retrieval ranks.
+        for rank, result in enumerate(vector_results, start=1):
+
+            chunk_key = self._get_chunk_key(result)
+
+            combined_results[chunk_key]["vector_rank"] = rank
+
+        for rank, result in enumerate(keyword_results, start=1):
+
+            chunk_key = self._get_chunk_key(result)
+
+            combined_results[chunk_key]["keyword_rank"] = rank
+
+        ranked_results = sorted(
+            combined_results.values(),
+            key=lambda item: item["rrf_score"],
+            reverse=True
+        )
+
+        return ranked_results[:top_k]
+
+
+
+========================================
+FILE: D:\gaurav\Smart-Document-Compliance-Checker\retrieval\vector_search.py
+========================================
+import faiss
+import numpy as np
+
+from typing import List, Dict, Any
+
+from embeddings.embedding_model import EmbeddingModel
+
+from config import (
+    FAISS_INDEX_DIR,
+    VECTOR_TOP_K,
+    EMBEDDING_DIMENSION
+)
+
+
+class VectorSearch:
+    """
+    Perform semantic search using FAISS
+    and the configured embedding model.
+    """
+
+    def __init__(self):
+
+        self.embedding_model = EmbeddingModel()
+
+        self.index = None
+        self.chunks = []
+
+        self.index_path = FAISS_INDEX_DIR / "document_index.faiss"
+
+        self.metadata_path = FAISS_INDEX_DIR / "document_chunks.npy"
+
+    def build_index(self, chunks: List[Dict[str, Any]]):
+
+        if not chunks:
+            raise ValueError("Cannot build index with empty chunks.")
+
+        texts = [
+            chunk["text"]
+            for chunk in chunks
+        ]
+
+        embeddings = self.embedding_model.generate_embeddings(texts)
+
+        embeddings = np.ascontiguousarray(
+            embeddings,
+            dtype=np.float32
+        )
+
+        if embeddings.shape[1] != EMBEDDING_DIMENSION:
+            raise ValueError("Embedding dimension mismatch.")
+
+        self.index = faiss.IndexFlatIP(EMBEDDING_DIMENSION)
+
+        self.index.add(embeddings)
+
+        self.chunks = chunks
+
+        return self.index
+
+    def save_index(self):
+
+        if self.index is None:
+            raise ValueError("No FAISS index available to save.")
+
+        faiss.write_index(
+            self.index,
+            str(self.index_path)
+        )
+
+        np.save(
+            self.metadata_path,
+            np.array(self.chunks, dtype=object),
+            allow_pickle=True
+        )
+
+    def load_index(self):
+
+        if not self.index_path.exists():
+            raise FileNotFoundError(
+                "FAISS index not found. Build the index first."
+            )
+
+        if not self.metadata_path.exists():
+            raise FileNotFoundError(
+                "Document metadata not found."
+            )
+
+        self.index = faiss.read_index(
+            str(self.index_path)
+        )
+
+        self.chunks = np.load(
+            self.metadata_path,
+            allow_pickle=True
+        ).tolist()
+
+        return self.index
+
+    def search(
+        self,
+        query: str,
+        top_k: int = VECTOR_TOP_K
+    ) -> List[Dict[str, Any]]:
+
+        if not isinstance(query, str) or not query.strip():
+            raise ValueError("Search query cannot be empty.")
+
+        if top_k <= 0:
+            raise ValueError("top_k must be greater than zero.")
+
+        if self.index is None:
+            self.load_index()
+
+        if self.index.ntotal == 0:
+            return []
+
+        query_embedding = self.embedding_model.generate_embedding(query)
+
+        query_embedding = np.ascontiguousarray(
+            query_embedding.reshape(1, -1),
+            dtype=np.float32
+        )
+
+        number_of_results = min(
+            top_k,
+            self.index.ntotal
+        )
+
+        scores, indices = self.index.search(
+            query_embedding,
+            number_of_results
+        )
+
+        results = []
+
+        for score, idx in zip(scores[0], indices[0]):
+
+            if idx < 0:
+                continue
+
+            result = dict(self.chunks[int(idx)])
+
+            result["vector_score"] = float(score)
+
+            results.append(result)
+
+        return results
+
+
+
+========================================
+FILE: D:\gaurav\Smart-Document-Compliance-Checker\retrieval\__init__.py
+========================================
+
+
+
+========================================
+FILE: D:\gaurav\Smart-Document-Compliance-Checker\tests\test_compliance.py
+========================================
+import pytest
+
+from unittest.mock import MagicMock
+
+from compliance.compliance_checker import ComplianceChecker
+from compliance.citation_validator import CitationValidator
+from compliance.report_generator import ReportGenerator
+
+from llm.prompts import (
+    build_compliance_prompt,
+    build_clause_extraction_prompt,
+    build_query_generation_prompt,
+    build_question_answering_prompt
+)
+
+
+# --------------------------------------------------
+# SAMPLE LEGAL DOCUMENTS
+# --------------------------------------------------
+
+@pytest.fixture
+def sample_legal_documents():
+
+    return [
+        {
+            "chunk_id": "chunk_1",
+            "text": "Organisations must implement reasonable security safeguards.",
+            "source": "DPDP_Act.pdf",
+            "page_number": 5,
+            "section": "Section 8",
+            "section_references": ["Section 8"]
+        },
+        {
+            "chunk_id": "chunk_2",
+            "text": "Personal data must be processed for a lawful purpose.",
+            "source": "DPDP_Act.pdf",
+            "page_number": 7,
+            "section": "Section 4",
+            "section_references": ["Section 4"]
+        }
+    ]
+
+
+# --------------------------------------------------
+# CITATION VALIDATOR TESTS
+# --------------------------------------------------
+
+def test_extract_citations():
+
+    validator = CitationValidator()
+
+    text = """
+    The organisation must comply with Section 8.
+    Rule 6 also contains relevant requirements.
+    """
+
+    citations = validator.extract_citations(text)
+
+    assert "Section 8" in citations
+
+    assert "Rule 6" in citations
+
+
+def test_extract_citations_empty():
+
+    validator = CitationValidator()
+
+    citations = validator.extract_citations("")
+
+    assert citations == []
+
+
+def test_validate_supported_citations(sample_legal_documents):
+
+    validator = CitationValidator()
+
+    analysis = """
+    The agreement addresses security safeguards under Section 8.
+    """
+
+    result = validator.validate_citations(
+        analysis,
+        sample_legal_documents
+    )
+
+    assert result["total_citations"] == 1
+
+    assert result["supported_citations"] == ["Section 8"]
+
+    assert result["unsupported_citations"] == []
+
+    assert result["citation_support_percentage"] == 100.0
+
+
+def test_validate_unsupported_citations(sample_legal_documents):
+
+    validator = CitationValidator()
+
+    analysis = """
+    The agreement refers to Section 99.
+    """
+
+    result = validator.validate_citations(
+        analysis,
+        sample_legal_documents
+    )
+
+    assert result["total_citations"] == 1
+
+    assert result["unsupported_citations"] == ["Section 99"]
+
+    assert result["citation_support_percentage"] == 0.0
+
+
+def test_validate_no_citations(sample_legal_documents):
+
+    validator = CitationValidator()
+
+    analysis = "The agreement contains security safeguards."
+
+    result = validator.validate_citations(
+        analysis,
+        sample_legal_documents
+    )
+
+    assert result["total_citations"] == 0
+
+    assert result["validation_status"] == "No citations found"
+
+
+def test_validate_citations_empty_documents():
+
+    validator = CitationValidator()
+
+    with pytest.raises(ValueError):
+
+        validator.validate_citations(
+            "The agreement follows Section 8.",
+            []
+        )
+
+
+# --------------------------------------------------
+# COMPLIANCE CHECKER TESTS
+# --------------------------------------------------
+
+def test_compliance_checker_success(sample_legal_documents):
+
+    # Avoid initializing real AI models.
+    checker = ComplianceChecker.__new__(ComplianceChecker)
+
+    checker.retrieve_legal_context = MagicMock(
+        return_value=sample_legal_documents
+    )
+
+    checker.gemini = MagicMock()
+
+    checker.gemini.generate_response.return_value = (
+        "The agreement addresses security safeguards under Section 8."
+    )
+
+    result = checker.check_compliance(
+        "The organisation shall protect personal data."
+    )
+
+    assert "analysis" in result
+
+    assert "retrieved_documents" in result
+
+    assert result["total_retrieved_documents"] == 2
+
+    assert "Section 8" in result["analysis"]
+
+
+def test_compliance_checker_empty_agreement():
+
+    checker = ComplianceChecker.__new__(ComplianceChecker)
+
+    with pytest.raises(ValueError):
+
+        checker.check_compliance("")
+
+
+# --------------------------------------------------
+# REPORT GENERATOR TESTS
+# --------------------------------------------------
+
+def test_generate_report(sample_legal_documents, tmp_path):
+
+    generator = ReportGenerator()
+
+    generator.output_directory = tmp_path
+
+    compliance_result = {
+        "analysis": "The agreement addresses Section 8.",
+        "retrieved_documents": sample_legal_documents,
+        "total_retrieved_documents": 2
+    }
+
+    citation_result = {
+        "validation_status": "All citations are supported",
+        "total_citations": 1,
+        "supported_citations": ["Section 8"],
+        "unsupported_citations": [],
+        "citation_support_percentage": 100.0
+    }
+
+    report = generator.generate_report(
+        compliance_result,
+        citation_result
+    )
+
+    assert report["analysis"] == compliance_result["analysis"]
+
+    assert report["total_retrieved_documents"] == 2
+
+    assert report["citation_validation"] == citation_result
+
+    assert "report_id" in report
+
+
+def test_generate_markdown(sample_legal_documents, tmp_path):
+
+    generator = ReportGenerator()
+
+    generator.output_directory = tmp_path
+
+    compliance_result = {
+        "analysis": "The agreement addresses Section 8.",
+        "retrieved_documents": sample_legal_documents,
+        "total_retrieved_documents": 2
+    }
+
+    report = generator.generate_report(
+        compliance_result
+    )
+
+    markdown = generator.generate_markdown(report)
+
+    assert "# Smart Document Compliance Checker" in markdown
+
+    assert "Compliance Analysis" in markdown
+
+    assert "Section 8" in markdown
+
+    assert "Disclaimer" in markdown
+
+
+def test_save_reports(sample_legal_documents, tmp_path):
+
+    generator = ReportGenerator()
+
+    generator.output_directory = tmp_path
+
+    compliance_result = {
+        "analysis": "Compliance analysis completed.",
+        "retrieved_documents": sample_legal_documents,
+        "total_retrieved_documents": 2
+    }
+
+    report = generator.generate_report(
+        compliance_result
+    )
+
+    paths = generator.save_report(report)
+
+    assert "json_report" in paths
+
+    assert "markdown_report" in paths
+
+    assert paths["json_report"].endswith(".json")
+
+    assert paths["markdown_report"].endswith(".md")
+
+
+# --------------------------------------------------
+# PROMPT GENERATION TESTS
+# --------------------------------------------------
+
+def test_build_compliance_prompt():
+
+    prompt = build_compliance_prompt(
+        agreement_text="Organisation collects personal data.",
+        legal_context="Section 8 describes security safeguards."
+    )
+
+    assert "Organisation collects personal data." in prompt
+
+    assert "Section 8" in prompt
+
+
+def test_build_clause_extraction_prompt():
+
+    prompt = build_clause_extraction_prompt(
+        "The organisation shall protect personal information."
+    )
+
+    assert "personal information" in prompt
+
+
+def test_build_query_generation_prompt():
+
+    prompt = build_query_generation_prompt(
+        "How should personal data be protected?"
+    )
+
+    assert "personal data" in prompt
+
+
+def test_build_question_answering_prompt():
+
+    prompt = build_question_answering_prompt(
+        user_query="What are security safeguards?",
+        retrieved_context="Section 8 describes security safeguards."
+    )
+
+    assert "security safeguards" in prompt
+
+
+def test_prompt_rejects_empty_input():
+
+    with pytest.raises(ValueError):
+
+        build_compliance_prompt(
+            agreement_text="",
+            legal_context="Section 8"
+        )
+
+
+
+========================================
+FILE: D:\gaurav\Smart-Document-Compliance-Checker\tests\test_extraction.py
+========================================
+import pytest
+import fitz
+
+from ingestion.pdf_extractor import (
+    extract_pdf_pages,
+    extract_full_text
+)
+
+from ingestion.text_cleaner import (
+    clean_text,
+    clean_extracted_pages
+)
+
+from ingestion.metadata_extractor import (
+    extract_document_metadata,
+    extract_section_references,
+    extract_page_metadata
+)
+
+from ingestion.document_chunker import (
+    split_into_chunks,
+    chunk_document_pages
+)
+
+
+# --------------------------------------------------
+# PDF EXTRACTION TESTS
+# --------------------------------------------------
+
+def create_sample_pdf(file_path):
+
+    document = fitz.open()
+
+    page = document.new_page()
+
+    page.insert_text(
+        (72, 72),
+        "Section 8: Security safeguards for personal data."
+    )
+
+    document.save(str(file_path))
+
+    document.close()
+
+
+def test_extract_pdf_pages(tmp_path):
+
+    pdf_path = tmp_path / "sample.pdf"
+
+    create_sample_pdf(pdf_path)
+
+    pages = extract_pdf_pages(str(pdf_path))
+
+    assert isinstance(pages, list)
+
+    assert len(pages) == 1
+
+    assert pages[0]["page_number"] == 1
+
+    assert "Section 8" in pages[0]["text"]
+
+
+def test_extract_full_text(tmp_path):
+
+    pdf_path = tmp_path / "sample.pdf"
+
+    create_sample_pdf(pdf_path)
+
+    text = extract_full_text(str(pdf_path))
+
+    assert isinstance(text, str)
+
+    assert "Section 8" in text
+
+
+def test_extract_pdf_missing_file():
+
+    with pytest.raises(FileNotFoundError):
+
+        extract_pdf_pages("non_existing.pdf")
+
+
+def test_extract_pdf_invalid_extension(tmp_path):
+
+    file_path = tmp_path / "sample.txt"
+
+    file_path.write_text(
+        "This is not a PDF.",
+        encoding="utf-8"
+    )
+
+    with pytest.raises(ValueError):
+
+        extract_pdf_pages(str(file_path))
+
+
+# --------------------------------------------------
+# TEXT CLEANING TESTS
+# --------------------------------------------------
+
+def test_clean_text():
+
+    text = "  Hello     World  \n\n\n Test  "
+
+    cleaned = clean_text(text)
+
+    assert cleaned == "Hello World\n\nTest"
+
+
+def test_clean_text_empty():
+
+    assert clean_text("") == ""
+
+
+def test_clean_text_invalid_input():
+
+    with pytest.raises(TypeError):
+
+        clean_text(123)
+
+
+def test_clean_extracted_pages():
+
+    pages = [
+        {
+            "source": "sample.pdf",
+            "page_number": 1,
+            "text": "  Section 8   security safeguards  "
+        }
+    ]
+
+    cleaned_pages = clean_extracted_pages(pages)
+
+    assert len(cleaned_pages) == 1
+
+    assert cleaned_pages[0]["text"] == (
+        "Section 8 security safeguards"
+    )
+
+
+# --------------------------------------------------
+# METADATA EXTRACTION TESTS
+# --------------------------------------------------
+
+def test_extract_document_metadata(tmp_path):
+
+    file_path = tmp_path / "agreement.pdf"
+
+    file_path.write_bytes(b"sample PDF content")
+
+    metadata = extract_document_metadata(str(file_path))
+
+    assert metadata["document_name"] == "agreement.pdf"
+
+    assert metadata["file_extension"] == ".pdf"
+
+    assert metadata["file_size_bytes"] > 0
+
+
+def test_extract_section_references():
+
+    text = """
+    Section 8 describes security safeguards.
+    Rule 6 describes additional requirements.
+    """
+
+    references = extract_section_references(text)
+
+    assert any(
+        reference.lower().startswith("section 8")
+        for reference in references
+    )
+
+    assert any(
+        reference.lower().startswith("rule 6")
+        for reference in references
+    )
+
+
+def test_extract_page_metadata():
+
+    pages = [
+        {
+            "source": "sample.pdf",
+            "page_number": 1,
+            "text": "Section 8: Security safeguards."
+        }
+    ]
+
+    enriched_pages = extract_page_metadata(pages)
+
+    assert len(enriched_pages) == 1
+
+    assert "section_references" in enriched_pages[0]
+
+    assert "character_count" in enriched_pages[0]
+
+    assert enriched_pages[0]["character_count"] > 0
+
+
+# --------------------------------------------------
+# DOCUMENT CHUNKING TESTS
+# --------------------------------------------------
+
+def test_split_into_chunks():
+
+    text = (
+        "This is a sample legal document. "
+        "It contains information about personal data. "
+        "Organisations must protect personal information. "
+    ) * 20
+
+    chunks = split_into_chunks(
+        text,
+        chunk_size=100,
+        chunk_overlap=20
+    )
+
+    assert isinstance(chunks, list)
+
+    assert len(chunks) > 1
+
+    assert all(
+        isinstance(chunk, str)
+        for chunk in chunks
+    )
+
+    assert all(
+        len(chunk) <= 100
+        for chunk in chunks
+    )
+
+
+def test_split_into_chunks_empty_text():
+
+    chunks = split_into_chunks("")
+
+    assert chunks == []
+
+
+def test_split_into_chunks_invalid_size():
+
+    with pytest.raises(ValueError):
+
+        split_into_chunks(
+            "Sample text",
+            chunk_size=0
+        )
+
+
+def test_chunk_document_pages():
+
+    pages = [
+        {
+            "source": "agreement.pdf",
+            "page_number": 1,
+            "text": (
+                "Section 8: Security safeguards. "
+                "Organisations must protect personal data. "
+            ) * 20,
+            "section_references": ["Section 8"]
+        }
+    ]
+
+    chunks = chunk_document_pages(pages)
+
+    assert isinstance(chunks, list)
+
+    assert len(chunks) > 0
+
+    for chunk in chunks:
+
+        assert "chunk_id" in chunk
+
+        assert "text" in chunk
+
+        assert "source" in chunk
+
+        assert "page_number" in chunk
+
+        assert "section" in chunk
+
+        assert "section_references" in chunk
+
+        assert chunk["source"] == "agreement.pdf"
+
+        assert chunk["page_number"] == 1
+
+
+
+========================================
+FILE: D:\gaurav\Smart-Document-Compliance-Checker\tests\test_retrieval.py
+========================================
+import pytest
+
+from unittest.mock import MagicMock
+
+from retrieval.vector_search import VectorSearch
+from retrieval.keyword_search import KeywordSearch
+from retrieval.rrf import ReciprocalRankFusion
+from retrieval.hybrid_search import HybridSearch
+from retrieval.reranker import Reranker
+
+
+# --------------------------------------------------
+# SAMPLE DOCUMENT CHUNKS
+# --------------------------------------------------
+
+@pytest.fixture
+def sample_chunks():
+
+    return [
+        {
+            "chunk_id": "chunk_1",
+            "text": "Organisations must protect personal data using security safeguards.",
+            "source": "DPDP_Act.pdf",
+            "page_number": 5,
+            "section": "Section 8",
+            "section_references": ["Section 8"]
+        },
+        {
+            "chunk_id": "chunk_2",
+            "text": "Personal data processing requires a lawful purpose.",
+            "source": "DPDP_Act.pdf",
+            "page_number": 7,
+            "section": "Section 4",
+            "section_references": ["Section 4"]
+        },
+        {
+            "chunk_id": "chunk_3",
+            "text": "Data principals have rights regarding their personal data.",
+            "source": "DPDP_Act.pdf",
+            "page_number": 10,
+            "section": "Section 11",
+            "section_references": ["Section 11"]
+        }
+    ]
+
+
+# --------------------------------------------------
+# VECTOR SEARCH TESTS
+# --------------------------------------------------
+
+def test_vector_search_build_index(sample_chunks):
+
+    vector_search = VectorSearch()
+
+    vector_search.embedding_model = MagicMock()
+
+    vector_search.embedding_model.generate_embeddings.return_value = (
+        __import__("numpy").array(
+            [
+                [1.0] + [0.0] * 383,
+                [0.0, 1.0] + [0.0] * 382,
+                [0.0, 0.0, 1.0] + [0.0] * 381
+            ],
+            dtype="float32"
+        )
+    )
+
+    index = vector_search.build_index(sample_chunks)
+
+    assert index.ntotal == 3
+
+    assert len(vector_search.chunks) == 3
+
+
+def test_vector_search_empty_chunks():
+
+    vector_search = VectorSearch()
+
+    with pytest.raises(ValueError):
+
+        vector_search.build_index([])
+
+
+def test_vector_search_invalid_query():
+
+    vector_search = VectorSearch()
+
+    with pytest.raises(ValueError):
+
+        vector_search.search("")
+
+
+# --------------------------------------------------
+# KEYWORD SEARCH TESTS
+# --------------------------------------------------
+
+def test_keyword_search_build_index(sample_chunks):
+
+    keyword_search = KeywordSearch()
+
+    bm25 = keyword_search.build_index(sample_chunks)
+
+    assert bm25 is not None
+
+    assert len(keyword_search.chunks) == 3
+
+
+def test_keyword_search_results(sample_chunks):
+
+    keyword_search = KeywordSearch()
+
+    keyword_search.build_index(sample_chunks)
+
+    results = keyword_search.search(
+        "personal data security",
+        top_k=2
+    )
+
+    assert isinstance(results, list)
+
+    assert len(results) <= 2
+
+    assert all(
+        "bm25_score" in result
+        for result in results
+    )
+
+
+def test_keyword_search_empty_chunks():
+
+    keyword_search = KeywordSearch()
+
+    with pytest.raises(ValueError):
+
+        keyword_search.build_index([])
+
+
+def test_keyword_search_invalid_query():
+
+    keyword_search = KeywordSearch()
+
+    with pytest.raises(ValueError):
+
+        keyword_search.search("")
+
+
+# --------------------------------------------------
+# RECIPROCAL RANK FUSION TESTS
+# --------------------------------------------------
+
+def test_rrf_fusion():
+
+    vector_results = [
+        {
+            "chunk_id": "chunk_1",
+            "text": "Security safeguards."
+        },
+        {
+            "chunk_id": "chunk_2",
+            "text": "Personal data processing."
+        }
+    ]
+
+    keyword_results = [
+        {
+            "chunk_id": "chunk_2",
+            "text": "Personal data processing."
+        },
+        {
+            "chunk_id": "chunk_3",
+            "text": "Data principal rights."
+        }
+    ]
+
+    rrf = ReciprocalRankFusion()
+
+    results = rrf.fuse(
+        vector_results,
+        keyword_results,
+        top_k=3
+    )
+
+    assert len(results) == 3
+
+    assert results[0]["chunk_id"] == "chunk_2"
+
+    assert "rrf_score" in results[0]
+
+
+def test_rrf_empty_results():
+
+    rrf = ReciprocalRankFusion()
+
+    results = rrf.fuse(
+        [],
+        [],
+        top_k=5
+    )
+
+    assert results == []
+
+
+def test_rrf_invalid_top_k():
+
+    rrf = ReciprocalRankFusion()
+
+    with pytest.raises(ValueError):
+
+        rrf.fuse(
+            [],
+            [],
+            top_k=0
+        )
+
+
+# --------------------------------------------------
+# HYBRID SEARCH TESTS
+# --------------------------------------------------
+
+def test_hybrid_search_build_indexes(sample_chunks):
+
+    hybrid_search = HybridSearch()
+
+    hybrid_search.vector_search = MagicMock()
+
+    hybrid_search.keyword_search = MagicMock()
+
+    result = hybrid_search.build_indexes(sample_chunks)
+
+    assert result["total_chunks"] == 3
+
+    hybrid_search.vector_search.build_index.assert_called_once_with(
+        sample_chunks
+    )
+
+    hybrid_search.keyword_search.build_index.assert_called_once_with(
+        sample_chunks
+    )
+
+
+def test_hybrid_search_invalid_query():
+
+    hybrid_search = HybridSearch()
+
+    with pytest.raises(ValueError):
+
+        hybrid_search.search("")
+
+
+# --------------------------------------------------
+# RERANKER TESTS
+# --------------------------------------------------
+
+def test_reranker_results():
+
+    reranker = Reranker.__new__(Reranker)
+
+    reranker.model = MagicMock()
+
+    reranker.model.predict.return_value = [
+        0.2,
+        0.9,
+        0.5
+    ]
+
+    documents = [
+        {
+            "chunk_id": "chunk_1",
+            "text": "Personal data processing."
+        },
+        {
+            "chunk_id": "chunk_2",
+            "text": "Security safeguards for personal data."
+        },
+        {
+            "chunk_id": "chunk_3",
+            "text": "Data principal rights."
+        }
+    ]
+
+    results = reranker.rerank(
+        query="How to protect personal data?",
+        documents=documents,
+        top_k=2
+    )
+
+    assert len(results) == 2
+
+    assert results[0]["chunk_id"] == "chunk_2"
+
+    assert results[0]["reranker_score"] == 0.9
+
+
+def test_reranker_empty_documents():
+
+    reranker = Reranker.__new__(Reranker)
+
+    reranker.model = MagicMock()
+
+    results = reranker.rerank(
+        query="Personal data security",
+        documents=[]
+    )
+
+    assert results == []
+
+
+def test_reranker_invalid_query():
+
+    reranker = Reranker.__new__(Reranker)
+
+    with pytest.raises(ValueError):
+
+        reranker.rerank(
+            query="",
+            documents=[]
+        )
